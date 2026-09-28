@@ -1,0 +1,22 @@
+# VidGrab - 后端依赖
+# Python 3.12 (不要用 Anaconda 的 3.14, 见 docs/04-决策与踩坑记录.md)
+# 版本号均为 2026-09-28 从 PyPI 实际查询确认, 非凭记忆书写
+
+# 核心: 视频解析与下载引擎 (以库方式 import, 不修改其源码)
+yt-dlp==2026.8.19
+
+# Web 框架
+fastapi==0.141.1
+uvicorn[standard]==0.54.0
+pydantic==2.13.5
+pydantic-settings==2.15.0
+
+# ffmpeg/ffprobe 二进制引导
+# 注意: 必须同时提供 ffmpeg 和 ffprobe 两个可执行文件, 详见 docs/04-决策与踩坑记录.md
+# yt-dlp 源码 yt_dlp/postprocessor/ffmpeg.py 中有硬性检查:
+#   if not self.probe_available and not self.available: raise PostProcessingError
+# imageio-ffmpeg 只有 ffmpeg.exe 缺 ffprobe.exe, 会直接报错, 因此不使用
+static-ffmpeg==3.0
+
+# 表单与文件上传支持
+python-multipart==0.0.32

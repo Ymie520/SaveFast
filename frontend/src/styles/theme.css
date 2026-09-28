@@ -1,0 +1,243 @@
+/*
+ * VidGrab 设计令牌 —— 暗紫色深色主题
+ *
+ * 这是全站唯一的配色来源。组件里禁止出现十六进制色值，
+ * 一律使用由这里生成的语义化工具类（bg-surface、text-muted、border-border 等）。
+ * 改配色只改本文件，见 docs/03-设计规范.md。
+ *
+ * Tailwind CSS 4 采用 CSS 优先配置：@theme 里定义的变量会自动生成对应工具类。
+ * 不需要 tailwind.config.js，也不需要 postcss.config.js。
+ *
+ * 命名注意：页面底色的令牌叫 canvas 而不是 base。
+ * 原因是 Tailwind 自带 `text-base`（字号 1rem），若定义 --color-base 就会
+ * 生成同名的颜色工具类，两者属性不同却同选择器，会导致 `text-base`
+ * 同时把字号设为 1rem 并把文字染成近黑色。canvas 规避了这个冲突。
+ */
+
+@import 'tailwindcss';
+
+@theme {
+  /* ------------------------------------------------------------------
+   * 背景层级：从底到顶明度递增，用于制造纵深
+   * ------------------------------------------------------------------ */
+  --color-canvas: #0b0713; /* 页面底色 */
+  --color-surface: #15101f; /* 卡片、面板 */
+  --color-elevated: #1d1630; /* 悬浮态、激活态、下拉菜单 */
+  --color-inset: #0e0918; /* 输入框内部、代码块等凹陷区域 */
+
+  /* ------------------------------------------------------------------
+   * 文字层级
+   * ------------------------------------------------------------------ */
+  --color-primary: #f4f1fa; /* 标题、正文。带紫调的白，比纯白柔和 */
+  --color-secondary: #a79ec0; /* 副标题、说明文字 */
+  --color-muted: #6e6584; /* 占位符、禁用态、辅助信息 */
+
+  /* ------------------------------------------------------------------
+   * 语义色
+   * ------------------------------------------------------------------ */
+  --color-brand: #8b5cf6; /* 主按钮、聚焦边框、进度条 */
+  --color-brand-hover: #7c3aed;
+  --color-brand-light: #a78bfa; /* 高亮文字、图标 */
+  --color-accent: #22d3ee; /* 双色字第二色、成功态、点缀 */
+  --color-danger: #f43f5e; /* 取消、错误、删除 */
+  --color-warning: #fbbf24; /* 警告提示 */
+  --color-success: #22d3ee; /* 完成态，与 accent 同色保持简洁 */
+
+  /* ------------------------------------------------------------------
+   * 描边：统一的紫色微光，不用灰色
+   * ------------------------------------------------------------------ */
+  --color-border: rgba(139, 92, 246, 0.16);
+  --color-border-strong: rgba(139, 92, 246, 0.32);
+
+  /* ------------------------------------------------------------------
+   * 字体：沿用系统字体，避免加载外部字体的闪烁
+   * 中文优先 PingFang SC（macOS）与 Microsoft YaHei（Windows）
+   * ------------------------------------------------------------------ */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans',
+    'PingFang SC', 'Microsoft YaHei', Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Courier New', monospace;
+
+  /* ------------------------------------------------------------------
+   * 动效
+   * ------------------------------------------------------------------ */
+  --animate-shimmer: shimmer 2s linear infinite;
+  --animate-indeterminate: indeterminate 1.6s ease-in-out infinite;
+  --animate-float-slow: float-slow 8s ease-in-out infinite;
+}
+
+/* ====================================================================
+ * 基础样式
+ * ==================================================================== */
+
+@layer base {
+  * {
+    /* 描边默认用主题色，组件里写 border 即得到紫色微光边框 */
+    border-color: var(--color-border);
+  }
+
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--color-canvas);
+    color-scheme: dark;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--color-canvas);
+    color: var(--color-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* 标题字距收紧，深色大字号下更紧凑有力 */
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.02em;
+  }
+
+  /* 深色主题下的滚动条，避免默认浅色滚动条突兀 */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--color-canvas);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(139, 92, 246, 0.25);
+    border-radius: 9999px;
+    border: 2px solid var(--color-canvas);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(139, 92, 246, 0.45);
+  }
+
+  /* 键盘聚焦可见性，同时不干扰鼠标操作 */
+  :focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+
+  /* 选中文字用品牌紫，强化品牌感 */
+  ::selection {
+    background-color: rgba(139, 92, 246, 0.35);
+    color: var(--color-primary);
+  }
+}
+
+/* ====================================================================
+ * 动效关键帧
+ * ==================================================================== */
+
+/* 进度条流动光效：半透明白色斜条纹水平循环移动 */
+@keyframes shimmer {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 2rem 0;
+  }
+}
+
+/* 不确定进度：左右往复，用于 total_bytes 未知的场景（见 docs/04 第 9 条） */
+@keyframes indeterminate {
+  0% {
+    transform: translateX(-100%) scaleX(0.4);
+  }
+  50% {
+    transform: translateX(20%) scaleX(0.7);
+  }
+  100% {
+    transform: translateX(120%) scaleX(0.4);
+  }
+}
+
+/* Hero 光晕缓慢呼吸，制造光源感 */
+@keyframes float-slow {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: translate3d(0, -12px, 0) scale(1.06);
+    opacity: 1;
+  }
+}
+
+/* ====================================================================
+ * 自定义工具类
+ *
+ * 必须用 @utility 而不是写在 @layer utilities 里：
+ * @layer 中手写的类不属于 Tailwind 的 utility，无法附加 hover: 之类的变体。
+ * 实测确认过 `hover:shadow-glow` 在 @layer 写法下完全不生成任何 CSS，
+ * 换成 @utility 后才会生成 .hover\:shadow-glow:hover 规则。
+ * ==================================================================== */
+
+/*
+ * 背景点阵纹理：大面积深色容易显得空洞，叠一层极淡的紫色点阵。
+ * 由 BackgroundDots 组件铺在页面底层，pointer-events-none 且 z-index 为负。
+ */
+@utility bg-dot-grid {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(139, 92, 246, 0.08) 1px,
+    transparent 0
+  );
+  background-size: 32px 32px;
+}
+
+/* 渐变发光边框的外层容器。内层需用 rounded-[15px] 且底色为 bg-surface */
+@utility glow-ring {
+  background-image: linear-gradient(to bottom, rgba(139, 92, 246, 0.3), transparent);
+}
+
+/* 主按钮的紫色辉光，悬停时叠加 */
+@utility shadow-glow {
+  box-shadow: 0 0 30px rgba(139, 92, 246, 0.45);
+}
+
+/* ====================================================================
+ * 入场动画
+ *
+ * 由 useReveal 通过 IntersectionObserver 切换 data-reveal 触发，
+ * 只在元素首次进入视口时播放一次，回滚不重播。
+ * 这是属性选择器而不是工具类，所以放在普通 CSS 里即可。
+ * ==================================================================== */
+
+[data-reveal='pending'] {
+  opacity: 0;
+  transform: translateY(12px);
+}
+
+[data-reveal='shown'] {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 500ms ease-out,
+    transform 500ms ease-out;
+}
+
+/* 尊重系统的减弱动效偏好 */
+@media (prefers-reduced-motion: reduce) {
+  [data-reveal='pending'] {
+    opacity: 1;
+    transform: none;
+  }
+  [data-reveal='shown'] {
+    transition: none;
+  }
+  .animate-shimmer,
+  .animate-indeterminate,
+  .animate-float-slow {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

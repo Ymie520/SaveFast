@@ -1,0 +1,157 @@
+"""任务路由：创建、查询、SSE 进度、取消、文件下发、删除。"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Iterator, Optional
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse, StreamingResponse
+
+from ..jobs import registry
+from ..models import (
+    ActionResponse,
+    JobCreateRequest,
+    JobCreateResponse,
+    JobDetail,
+)
+from ..ytdlp_service import FORMAT_AUDIO_MP3, FORMAT_BEST
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["jobs"])
+
+# SSE 响应头。
+# X-Accel-Buffering 用于禁用 nginx 及部分反向代理的响应缓冲，
+# 否则事件会被攒起来一次性下发，进度条就不动了。
+# 详见 docs/04-决策与踩坑记录.md 第 10 条。
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
+@router.post("/jobs", response_model=JobCreateResponse, summary="创建下载任务")
+async def create_job(payload: JobCreateRequest) -> JobCreateResponse:
+    """创建任务并立即返回 job_id，下载在后台线程进行。"""
+    format_id = payload.format_id or FORMAT_BEST
+
+    # 校验 format_id 合法性：只允许内置令牌或 yt-dlp 格式表达式
+    if not _is_valid_format_id(format_id):
+        raise HTTPException(status_code=400, detail="无效的清晰度选项，请重新解析链接")
+
+    job = registry.create(
+        url=payload.url,
+        format_id=format_id,
+        mode=payload.mode,
+        title=payload.title,
+        thumbnail=payload.thumbnail,
+        platform=payload.platform,
+        format_label=payload.format_label,
+    )
+    logger.info("创建任务 job=%s url=%s format=%s", job.id, payload.url, format_id)
+    return JobCreateResponse(job_id=job.id)
+
+
+def _is_valid_format_id(value: str) -> bool:
+    """宽松校验：内置令牌，或由数字/字母/加号/斜杠/方括号/下划线/点/星号组成。"""
+    if value in (FORMAT_BEST, FORMAT_AUDIO_MP3, "__audio_m4a__"):
+        return True
+    if not value or len(value) > 200:
+        return False
+    allowed = set("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-_./[]*:=<>")
+    return all(ch in allowed for ch in value)
+
+
+@router.get("/jobs", response_model=list[JobDetail], summary="任务列表")
+async def list_jobs() -> list[JobDetail]:
+    """返回全部任务，按创建时间倒序。"""
+    return registry.list_all()
+
+
+@router.get("/jobs/{job_id}", response_model=JobDetail, summary="任务详情")
+async def get_job(job_id: str) -> JobDetail:
+    job = registry.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return job.snapshot()
+
+
+@router.get("/jobs/{job_id}/events", summary="任务进度事件流（SSE）")
+async def job_events(job_id: str, request: Request) -> StreamingResponse:
+    """SSE 实时推送任务状态。
+
+    首帧立即推送当前快照，之后在状态变化时推送；任务进入终态后推完最后一帧即关闭。
+    每 20 秒发送一次注释行作为心跳，防止中间层断开空闲连接。
+    """
+    if registry.get(job_id) is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    def event_stream() -> Iterator[str]:
+        for payload in registry.stream(job_id):
+            if payload is None:
+                # 心跳：SSE 注释行，客户端会忽略
+                yield ": ping\n\n"
+                continue
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
+    )
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=ActionResponse, summary="取消任务")
+async def cancel_job(job_id: str) -> ActionResponse:
+    """置位取消信号。下载线程会在下次进度回调时干净地中断。"""
+    job = registry.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if job.is_terminal():
+        return ActionResponse(ok=False, message="任务已结束，无需取消")
+    registry.cancel(job_id)
+    return ActionResponse(ok=True, message="已请求取消")
+
+
+@router.get("/jobs/{job_id}/file", summary="下载产物文件")
+async def download_file(
+    job_id: str,
+    disposition: str = Query(
+        "attachment",
+        pattern="^(attachment|inline)$",
+        description="attachment 触发下载，inline 供页面内预览",
+    ),
+) -> FileResponse:
+    """下发文件。
+
+    支持 Range 请求头（由 Starlette FileResponse 原生实现），
+    因此浏览器与播放器可以断点续传或拖动进度。
+    """
+    job = registry.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    snapshot = job.snapshot()
+    if snapshot.status.value != "finished":
+        raise HTTPException(status_code=409, detail="任务尚未完成，文件暂不可用")
+
+    path = job.file_path()
+    if path is None:
+        raise HTTPException(status_code=410, detail="文件已被清理，请重新下载")
+
+    return FileResponse(
+        path,
+        filename=snapshot.filename or path.name,
+        content_disposition_type=disposition,
+    )
+
+
+@router.delete("/jobs/{job_id}", response_model=ActionResponse, summary="删除任务")
+async def delete_job(job_id: str) -> ActionResponse:
+    """删除任务记录与磁盘产物。进行中的任务会先被取消。"""
+    if not registry.delete(job_id):
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return ActionResponse(ok=True, message="已删除")

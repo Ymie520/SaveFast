@@ -1,0 +1,684 @@
+"""yt-dlp 薄封装：链接解析与视频下载。
+
+设计原则（详见 docs/02-方案设计.md）
+-----------------------------------
+1. **不修改 yt-dlp 源码**，只通过 `ydl_opts` 字典定制，保持可跟随上游升级。
+2. **每个任务创建独立的 YoutubeDL 实例**，因为实例内部持有可变状态
+   （`_progress_hooks`、`params` 等），多线程共享会导致进度回调串台。
+3. **协式取消**：通过 progress_hook 检查取消标志并抛 DownloadCancelled，
+   不用强杀线程，避免留下损坏的半成品文件。
+
+文件名策略（重要）
+-----------------
+不使用 `restrictfilenames=True`：它会把中文标题整个过滤掉，
+例如 "【中文标题】这是一个测试视频" 会变成单个 "_"。
+实测见 docs/04-决策与踩坑记录.md 第 13 条。
+
+改用 yt-dlp 默认清洗（restricted=False）：保留中文，把 Windows 非法字符
+替换为全角等价字符（`:` → `：`、`/` → `⧸` 等），结果在所有平台均合法。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from yt_dlp import YoutubeDL
+from yt_dlp.utils import DownloadCancelled, DownloadError, ExtractorError
+
+from .ffmpeg_env import ffmpeg_location
+from .models import FormatKind, FormatOption, ParseResponse
+
+logger = logging.getLogger(__name__)
+
+# 特殊 format_id 令牌，由本模块解释，不是 yt-dlp 的原生格式 id
+FORMAT_BEST = "__best__"
+FORMAT_AUDIO_MP3 = "__audio_mp3__"
+FORMAT_AUDIO_M4A = "__audio_m4a__"
+
+# 临时文件后缀，用于识别未完成的文件
+_TEMP_SUFFIXES = (".part", ".ytdl", ".temp", ".tmp")
+
+# yt-dlp 在合并下载时产生的中间流文件，文件名形如
+# "标题 [BV1GJ411x7h7].f30016.mp4"，其中紧跟 [格式id] 之后的 ".f<格式ID>." 是识别特征。
+# 严格锚定 "].f" 前缀而不是宽松的 ".f"，否则标题里恰好含 ".f"（如 "v1.final.mp4"）
+# 的成品会被误删。
+_STREAM_FRAGMENT_RE = re.compile(r"\]\.f[\w-]+\.\w+$")
+
+# Windows 下路径总长限制约 260 字符（未启用长路径时）
+_MAX_STEM_LENGTH = 100
+
+
+class ParseError(Exception):
+    """解析失败，携带面向用户的可读信息。"""
+
+    def __init__(self, message: str, *, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+class DownloadFailed(Exception):
+    """下载失败，携带面向用户的可读信息。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+@dataclass
+class ProgressInfo:
+    """归一化后的进度信息，供上层写入任务状态。"""
+
+    # downloading     正在下载某一路流
+    # stream_finished 某一路流刚下完，后续可能继续下载下一路，也可能进入后处理
+    # postprocessing  已进入合并/转码等后处理阶段
+    # finished        任务整体完成
+    status: str
+    downloaded_bytes: int = 0
+    total_bytes: Optional[int] = None
+    speed: Optional[float] = None
+    eta: Optional[int] = None
+    elapsed: Optional[float] = None
+    filename: Optional[str] = None
+    # 合并下载时会有多路流（视频流 + 音频流），进度会逐路从 0 到 100。
+    # 用这两个字段告诉前端当前在第几路、处于哪个阶段，
+    # 避免用户看到进度条"重置"而误以为出错。
+    stream_index: int = 1
+    phase: str = ""
+
+    @property
+    def progress(self) -> Optional[float]:
+        """百分比。总量未知时返回 None，前端应显示不确定进度条。"""
+        if not self.total_bytes or self.total_bytes <= 0:
+            return None
+        value = self.downloaded_bytes / self.total_bytes * 100
+        return round(min(max(value, 0.0), 100.0), 2)
+
+
+@dataclass
+class DownloadResult:
+    """下载完成后的结果。"""
+
+    filepath: str
+    filesize: int
+    title: str
+    thumbnail: Optional[str] = None
+    platform: Optional[str] = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------
+# 选项构建
+# --------------------------------------------------------------------------
+
+
+def _base_opts() -> dict[str, Any]:
+    """所有场景共用的基础选项。"""
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,  # 我们自己用 hook 渲染进度
+        "noplaylist": True,  # 明确只下单个视频，避免误下整个合集
+        "ignoreerrors": False,
+        # 网络健壮性
+        "retries": 5,
+        "fragment_retries": 5,
+        "socket_timeout": 30,
+        "nocheckcertificate": True,
+        # 元数据提取
+        "extract_flat": False,
+        "no_color": True,
+    }
+    location = ffmpeg_location()
+    if location:
+        opts["ffmpeg_location"] = location
+    return opts
+
+
+def _filename_opts(out_dir: Path) -> dict[str, Any]:
+    """输出路径与文件名相关的选项。
+
+    注意这里**不设置** restrictfilenames，保持 yt-dlp 默认行为以保留中文标题。
+    """
+    return {
+        "paths": {"home": str(out_dir)},
+        "outtmpl": {"default": f"%(title)s [%(id)s].%(ext)s"},
+        # yt-dlp 在 Windows 上用的是全角字符替换策略，跨平台行为一致
+        "windowsfilenames": True,
+        # 限制文件名主体长度，规避 Windows 260 字符路径限制
+        "trim_file_name": _MAX_STEM_LENGTH,
+    }
+
+
+# --------------------------------------------------------------------------
+# 格式归并
+# --------------------------------------------------------------------------
+
+_QUALITY_HINTS: list[tuple[int, str]] = [
+    (2160, "4K 超清"),
+    (1440, "2K 超清"),
+    (1080, "1080p 高清"),
+    (720, "720p 标清"),
+    (480, "480p 流畅"),
+    (360, "360p 省流"),
+]
+
+
+def _quality_label(height: Optional[int], fallback: str) -> str:
+    if height is None:
+        return fallback
+    for threshold, label in _QUALITY_HINTS:
+        if height >= threshold:
+            return label
+    return f"{height}p"
+
+
+def _has_codec(value: Optional[str]) -> bool:
+    """yt-dlp 用 'none' 表示该流不含此类轨道。"""
+    return bool(value) and value != "none"
+
+
+def _pick_best_video(candidates: list[dict]) -> dict:
+    """同一分辨率下挑选最佳视频格式。
+
+    优先级：音视频合一 > 更大码率 > mp4 容器 > 更小体积
+    """
+    def sort_key(f: dict) -> tuple:
+        has_audio = _has_codec(f.get("acodec"))
+        tbr = f.get("tbr") or 0
+        is_mp4 = 1 if f.get("ext") == "mp4" else 0
+        # 查找时取最大，所以体积取负值让更小的排前面
+        filesize = f.get("filesize") or f.get("filesize_approx") or 0
+        return (has_audio, tbr, is_mp4, -filesize)
+
+    return max(candidates, key=sort_key)
+
+
+def consolidate_formats(info: dict[str, Any]) -> list[FormatOption]:
+    """把 yt-dlp 冗长的 formats 列表归并成面向用户的清晰度档位。
+
+    同一分辨率往往有十几种编码组合，直接暴露会造成选择困难。
+    """
+    raw_formats: list[dict] = info.get("formats") or []
+    if not raw_formats:
+        return []
+
+    video_by_height: dict[int, list[dict]] = {}
+    audio_only: list[dict] = []
+
+    for f in raw_formats:
+        has_video = _has_codec(f.get("vcodec"))
+        has_audio = _has_codec(f.get("acodec"))
+        if not has_video and not has_audio:
+            continue  # 无效项，如纯 storyboard
+        if has_video:
+            height = f.get("height")
+            if not height:
+                continue
+            video_by_height.setdefault(int(height), []).append(f)
+        elif has_audio:
+            audio_only.append(f)
+
+    options: list[FormatOption] = []
+
+    # 1. 最佳画质（自动挑选，省去用户思考）
+    options.append(
+        FormatOption(
+            id=FORMAT_BEST,
+            label="最佳画质（自动）",
+            ext="mp4",
+            resolution=None,
+            height=None,
+            filesize=None,
+            has_video=True,
+            has_audio=True,
+            kind=FormatKind.VIDEO,
+            note="自动选择平台支持的最高画质",
+        )
+    )
+
+    # 2. 各分辨率档位，按高度降序
+    for height in sorted(video_by_height, reverse=True):
+        best = _pick_best_video(video_by_height[height])
+        has_audio = _has_codec(best.get("acodec"))
+        width = best.get("width")
+        resolution = f"{width}x{height}" if width else f"{height}p"
+        filesize = best.get("filesize") or best.get("filesize_approx")
+
+        # 只有纯视频流时需要额外拉一条音轨再合并
+        fmt_id = best["format_id"] if has_audio else f"{best['format_id']}+bestaudio/best"
+        note = "" if has_audio else "需合并音视频"
+
+        options.append(
+            FormatOption(
+                id=fmt_id,
+                label=_quality_label(height, f"{height}p"),
+                ext="mp4",
+                resolution=resolution,
+                height=height,
+                filesize=filesize,
+                has_video=True,
+                has_audio=True,  # 合并后即有音频
+                kind=FormatKind.VIDEO,
+                note=note,
+            )
+        )
+
+    # 3. 纯音频档位
+    if audio_only:
+        best_audio = max(
+            audio_only,
+            key=lambda f: (f.get("abr") or 0, f.get("filesize") or f.get("filesize_approx") or 0),
+        )
+        audio_size = best_audio.get("filesize") or best_audio.get("filesize_approx")
+        abr = best_audio.get("abr")
+        abr_note = f"{int(abr)}kbps 音质" if abr else "最佳音质"
+
+        options.append(
+            FormatOption(
+                id=FORMAT_AUDIO_MP3,
+                label="仅音频 MP3",
+                ext="mp3",
+                resolution=None,
+                height=None,
+                filesize=None,  # 转码后体积会变，无法准确预估
+                has_video=False,
+                has_audio=True,
+                kind=FormatKind.AUDIO,
+                note=f"{abr_note}，转码为 MP3",
+            )
+        )
+        options.append(
+            FormatOption(
+                id=FORMAT_AUDIO_M4A,
+                label="仅音频 M4A（原音质）",
+                ext=best_audio.get("ext", "m4a"),
+                resolution=None,
+                height=None,
+                filesize=audio_size,
+                has_video=False,
+                has_audio=True,
+                kind=FormatKind.AUDIO,
+                note=f"{abr_note}，不做转码",
+            )
+        )
+
+    return options
+
+
+# --------------------------------------------------------------------------
+# 错误信息转换
+# --------------------------------------------------------------------------
+
+_ERROR_PATTERNS: list[tuple[str, str, int]] = [
+    # 顺序重要：越具体的规则越要排在前面。
+    # yt-dlp 对无法解析的视频统一说 "may be deleted or geo-restricted"，
+    # 两种情况并存时不能只报其中一种，否则用户无法判断该换链接还是换网络。
+    (
+        r"may be deleted or geo.?restricted",
+        "视频不存在、已被删除，或在当前地区不可用",
+        404,
+    ),
+    # bot 检测的提示里也含 "sign in"，必须排在通用登录判断之前
+    (
+        r"not a bot|confirm you.{0,3}re not a bot|cookies-from-browser",
+        "平台要求人机验证，需要在服务器配置 Cookie 后才能下载该站视频",
+        422,
+    ),
+    (r"age.?restricted|age.?gate|confirm your age", "该视频有年龄限制，需要登录后才能访问", 422),
+    (r"private video|video is private", "该视频已设为私有，无法访问", 422),
+    (r"sign in|login required|requires authentication|请先登录", "该视频需要登录，暂不支持", 422),
+    (r"members only|premium|会员专享|充电专属", "该视频为会员专享内容，暂不支持", 422),
+    (r"not available in your country|geo.?restrict|地区", "该视频在当前地区不可用", 422),
+    (r"video unavailable|removed|deleted|404|不存在|已删除", "视频不存在或已被删除", 404),
+    (r"unsupported url", "暂不支持该网站，请确认链接是否正确", 400),
+    (r"unable to extract|no video formats|未能解析", "未能解析出可用的视频格式", 422),
+    (r"timed out|timeout|超时", "解析超时，请检查网络后重试", 504),
+    (r"connection|network|ssl|certificate|网络", "网络连接失败，请检查网络或代理设置", 502),
+]
+
+
+def _humanize_error(raw: str) -> tuple[str, int]:
+    """把 yt-dlp 的原始错误转成面向用户的中文提示。"""
+    lowered = raw.lower()
+    for pattern, message, status in _ERROR_PATTERNS:
+        if re.search(pattern, lowered):
+            return message, status
+
+    # 去掉 yt-dlp 的 "ERROR: " 前缀与方括号标签，避免暴露内部细节
+    cleaned = re.sub(r"^ERROR:\s*", "", raw.strip())
+    cleaned = re.sub(r"\[[a-zA-Z_]+\]\s*", "", cleaned)
+    cleaned = cleaned.split("\n")[0].strip()
+    if len(cleaned) > 200:
+        cleaned = cleaned[:200] + "…"
+    return cleaned or "解析失败，请稍后重试", 400
+
+
+# --------------------------------------------------------------------------
+# 解析
+# --------------------------------------------------------------------------
+
+
+def probe(url: str) -> ParseResponse:
+    """解析链接元数据，不触发下载。
+
+    Raises:
+        ParseError: 解析失败，携带可读信息与建议的 HTTP 状态码。
+    """
+    opts = _base_opts()
+    # 解析阶段不需要 ffmpeg，也不需要写文件
+    opts.update(
+        {
+            "skip_download": True,
+            "writethumbnail": False,
+            "extract_flat": False,
+        }
+    )
+
+    try:
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except DownloadCancelled:
+        raise ParseError("解析已取消", status_code=499) from None
+    except (DownloadError, ExtractorError) as exc:
+        message, status = _humanize_error(str(exc))
+        logger.warning("解析失败 url=%s reason=%s", url, exc)
+        raise ParseError(message, status_code=status) from exc
+    except Exception as exc:  # noqa: BLE001 - 兜底，避免 500 直接抛给用户
+        logger.exception("解析时发生未预期错误 url=%s", url)
+        raise ParseError(f"解析失败：{exc}", status_code=500) from exc
+
+    if not info:
+        raise ParseError("未能获取视频信息，请确认链接是否有效", status_code=422)
+
+    # 播放列表/合集：取第一条，与 noplaylist 行为保持一致
+    if info.get("_type") == "playlist":
+        entries = [e for e in (info.get("entries") or []) if e]
+        if not entries:
+            raise ParseError("该链接不包含可下载的视频", status_code=422)
+        info = entries[0]
+
+    title = info.get("title") or "未命名视频"
+    formats = consolidate_formats(info)
+    if not formats:
+        raise ParseError("未能解析出可用的视频格式", status_code=422)
+
+    return ParseResponse(
+        url=url,
+        title=title,
+        thumbnail=info.get("thumbnail"),
+        duration=int(info["duration"]) if info.get("duration") else None,
+        uploader=info.get("uploader") or info.get("channel"),
+        platform=info.get("extractor_key") or info.get("extractor") or "unknown",
+        webpage_url=info.get("webpage_url") or url,
+        formats=formats,
+    )
+
+
+# --------------------------------------------------------------------------
+# 下载
+# --------------------------------------------------------------------------
+
+
+def _resolve_format_string(format_id: Optional[str]) -> dict[str, Any]:
+    """把 format_id 令牌翻译成 yt-dlp 选项。
+
+    返回的字典会被合并进 ydl_opts，可能包含 format、postprocessors 等。
+
+    格式优先级设计为偏好 mp4 + m4a，让多数用户拿到可直接播放的 MP4 文件；
+    没有 mp4 时才回退到任意可用格式。
+    """
+    if not format_id or format_id == FORMAT_BEST:
+        return {
+            "format": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+            "merge_output_format": "mp4",
+        }
+
+    if format_id == FORMAT_AUDIO_MP3:
+        return {
+            "format": "bestaudio/best",
+            "postprocessors": [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }
+            ],
+        }
+
+    if format_id == FORMAT_AUDIO_M4A:
+        return {"format": "bestaudio[ext=m4a]/bestaudio/best"}
+
+    # 具体的 format_id。可能是 "30080" 或 "30080+bestaudio/best"。
+    if "+" in format_id:
+        # 已经是合并表达式，直接使用
+        return {"format": format_id, "merge_output_format": "mp4"}
+
+    # 单个格式 id：判断它是否自带音频，决定要不要补音轨
+    return {"format": f"{format_id}+bestaudio/{format_id}/best", "merge_output_format": "mp4"}
+
+
+def _collect_output_files(out_dir: Path) -> list[Path]:
+    """收集目录中已完成的产物，排除临时文件。"""
+    if not out_dir.is_dir():
+        return []
+    files = []
+    for p in out_dir.iterdir():
+        if not p.is_file():
+            continue
+        if p.name.endswith(_TEMP_SUFFIXES):
+            continue
+        files.append(p)
+    return files
+
+
+def download(
+    url: str,
+    format_id: Optional[str],
+    out_dir: Path,
+    *,
+    cancel_event: threading.Event,
+    on_progress: Callable[[ProgressInfo], None],
+) -> DownloadResult:
+    """执行下载。**必须在独立线程中调用**，会阻塞直到完成。
+
+    Args:
+        url: 视频链接。
+        format_id: 清晰度档位 id，可为特殊令牌（见模块顶部常量）。
+        out_dir: 输出目录，通常为 downloads/<job_id>/。
+        cancel_event: 取消信号，置位后会在下次进度回调时中断下载。
+        on_progress: 进度回调，在下载线程中被调用，实现需线程安全。
+
+    Raises:
+        DownloadCancelled: 用户主动取消。
+        DownloadFailed: 其它失败，message 为可读信息。
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    captured: dict[str, Any] = {}
+    # 合并下载时 yt-dlp 会先下视频流再下音频流，用临时文件名变化来识别换流。
+    stream_state: dict[str, Any] = {"tmpfilename": None, "index": 1}
+
+    def _track_stream(tmpfilename: Optional[str]) -> int:
+        """根据临时文件名变化判断是否进入下一路流。"""
+        if not tmpfilename:
+            return stream_state["index"]
+        if stream_state["tmpfilename"] is None:
+            stream_state["tmpfilename"] = tmpfilename
+        elif tmpfilename != stream_state["tmpfilename"]:
+            stream_state["tmpfilename"] = tmpfilename
+            stream_state["index"] += 1
+        return stream_state["index"]
+
+    def _phase_label(index: int) -> str:
+        return "下载视频流" if index == 1 else "下载音频流"
+
+    def _hook(payload: dict[str, Any]) -> None:
+        # 取消检查放在最前面：置位后立刻中断，不再写入进度
+        if cancel_event.is_set():
+            raise DownloadCancelled("用户取消下载")
+
+        status = payload.get("status")
+        if status == "downloading":
+            total = payload.get("total_bytes") or payload.get("total_bytes_estimate")
+            index = _track_stream(payload.get("tmpfilename"))
+            on_progress(
+                ProgressInfo(
+                    status="downloading",
+                    downloaded_bytes=int(payload.get("downloaded_bytes") or 0),
+                    total_bytes=int(total) if total else None,
+                    speed=payload.get("speed"),
+                    eta=int(payload["eta"]) if payload.get("eta") is not None else None,
+                    elapsed=payload.get("elapsed"),
+                    filename=payload.get("filename"),
+                    stream_index=index,
+                    phase=_phase_label(index),
+                )
+            )
+        elif status == "finished":
+            # 这一路流下完了，但可能还有下一路（音频流）要下，
+            # 也可能马上进入合并/转码后处理。这里刻意不把状态标成
+            # postprocessing：因为还不知道后续是继续下载还是真的开始处理，
+            # 由 jobs.py 依据后续回调决定，避免界面提前显示「处理中」。
+            total = payload.get("total_bytes") or payload.get("total_bytes_estimate")
+            index = _track_stream(payload.get("tmpfilename"))
+            on_progress(
+                ProgressInfo(
+                    status="stream_finished",
+                    downloaded_bytes=int(payload.get("downloaded_bytes") or 0),
+                    total_bytes=int(total) if total else None,
+                    elapsed=payload.get("elapsed"),
+                    filename=payload.get("filename"),
+                    stream_index=index,
+                    phase=f"{_phase_label(index)}已完成",
+                )
+            )
+            captured["pre_pp_filename"] = payload.get("filename")
+        elif status == "error":
+            captured["hook_error"] = True
+
+    def _pp_hook(payload: dict[str, Any]) -> None:
+        if cancel_event.is_set():
+            raise DownloadCancelled("用户取消下载")
+        status = payload.get("status")
+        if status in ("started", "processing"):
+            pp_name = payload.get("postprocessor") or ""
+            phase = "转码中" if "Audio" in pp_name else "合并中"
+            on_progress(
+                ProgressInfo(
+                    status="postprocessing",
+                    stream_index=stream_state["index"],
+                    phase=phase,
+                )
+            )
+
+    opts = _base_opts()
+    opts.update(_filename_opts(out_dir))
+    opts.update(_resolve_format_string(format_id))
+    opts["progress_hooks"] = [_hook]
+    opts["postprocessor_hooks"] = [_pp_hook]
+
+    logger.info(
+        "开始下载 url=%s format=%s out=%s", url, format_id or FORMAT_BEST, out_dir
+    )
+
+    try:
+        # 关键：每次调用都创建独立实例，保证线程安全
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except DownloadCancelled:
+        raise
+    except (DownloadError, ExtractorError) as exc:
+        message, _ = _humanize_error(str(exc))
+        logger.warning("下载失败 url=%s reason=%s", url, exc)
+        raise DownloadFailed(message) from exc
+    except OSError as exc:
+        # 磁盘空间不足、权限不足等
+        logger.exception("下载时发生文件系统错误 url=%s", url)
+        raise DownloadFailed(f"写入文件失败：{exc}") from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("下载时发生未预期错误 url=%s", url)
+        raise DownloadFailed(f"下载失败：{exc}") from exc
+
+    if not info:
+        raise DownloadFailed("下载未产生任何输出")
+
+    if info.get("_type") == "playlist":
+        entries = [e for e in (info.get("entries") or []) if e]
+        if entries:
+            info = entries[0]
+
+    # 定位产物文件。后处理（如 MP3 转码）会改变扩展名，
+    # 因此以目录扫描为准，prepare_filename 仅作兜底。
+    files = _collect_output_files(out_dir)
+    filepath: Optional[Path] = None
+
+    if files:
+        # 多个文件时取体积最大的，通常是正片而非封面或字幕
+        filepath = max(files, key=lambda p: p.stat().st_size)
+    else:
+        try:
+            with YoutubeDL(_base_opts()) as ydl_probe:
+                guess = ydl_probe.prepare_filename(info)
+            candidate = Path(guess)
+            if candidate.is_file():
+                filepath = candidate
+        except Exception:  # noqa: BLE001 - 兜底逻辑失败不应掩盖主流程
+            logger.warning("兜底定位文件失败")
+
+    if filepath is None or not filepath.is_file():
+        raise DownloadFailed("下载已完成但未能定位输出文件")
+
+    filesize = filepath.stat().st_size
+    if filesize == 0:
+        raise DownloadFailed("输出文件为空，可能下载过程中断")
+
+    logger.info("下载完成 file=%s size=%d", filepath.name, filesize)
+
+    return DownloadResult(
+        filepath=str(filepath),
+        filesize=filesize,
+        title=info.get("title") or "未命名视频",
+        thumbnail=info.get("thumbnail"),
+        platform=info.get("extractor_key") or info.get("extractor"),
+    )
+
+
+def cleanup_partial_files(out_dir: Path) -> None:
+    """清理未完成的中间产物。取消或失败后调用。
+
+    需要清理的不只是 .part 这类临时文件：合并下载时 yt-dlp 会先把每一路流
+    下载成 `<标题>.f<格式ID>.<扩展名>` 这样的独立文件，等两路都下完才合并。
+    若在合并前取消，这些中间文件会原样留在磁盘上（实测残留 9.2MB）。
+
+    因此规则是：保留 job.json（任务记录）与最终产物，其余一律删除。
+    判断「最终产物」的依据是与 yt-dlp 默认模板一致的 `<标题> [<id>].<ext>` 形式：
+    中间文件的文件名里含 `.f<数字>.` 片段，最终产物没有。
+    """
+    if not out_dir.is_dir():
+        return
+
+    for p in out_dir.iterdir():
+        if not p.is_file():
+            continue
+        if p.name == "job.json" or p.name.startswith("job.json."):
+            continue
+
+        name = p.name
+        is_temp = name.endswith(_TEMP_SUFFIXES)
+        # 中间流文件：形如 "标题 [BV1xx].f30016.mp4"
+        is_stream_fragment = _STREAM_FRAGMENT_RE.search(name) is not None
+
+        if not (is_temp or is_stream_fragment):
+            continue
+
+        try:
+            p.unlink()
+            logger.debug("清理中间文件 %s", name)
+        except OSError as exc:
+            logger.warning("清理中间文件失败 %s: %s", p, exc)

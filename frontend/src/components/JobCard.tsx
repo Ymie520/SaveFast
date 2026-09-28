@@ -1,0 +1,275 @@
+/**
+ * 任务卡片：状态徽章 + 缩略图 + 进度 + 操作。
+ *
+ * 两个视图共用（下载器显示单个任务，任务中心显示列表）。
+ *
+ * 处理了两个容易让用户误判的细节（见 docs/04-决策与踩坑记录.md 第 9、14 条）：
+ *   1. progress 为 null 时渲染往复动画条，而不是假装是 0%
+ *   2. 合并音视频时会分路下载，进度逐路从 0 到 100，
+ *      因此必须显示「第几路 / 阶段」，否则用户会以为进度条出问题
+ */
+
+import { useState } from 'react'
+import { CheckCircle2, Copy, Download, ExternalLink, Trash2, X, XCircle } from 'lucide-react'
+
+import { Badge } from '@/components/ui/Badge'
+import { Button } from '@/components/ui/Button'
+import { ProgressBar } from '@/components/ui/ProgressBar'
+import { useToast } from '@/components/ui/Toast'
+import { cancelJob, deleteJob, fileUrl } from '@/lib/api'
+import { cn } from '@/lib/cn'
+import { formatBytes, formatEta, formatRelativeTime, formatSpeed } from '@/lib/format'
+import type { JobDetail } from '@/lib/types'
+import { STATUS_LABELS, STATUS_STYLES, isCancellable } from '@/lib/useJobStream'
+
+interface JobCardProps {
+  job: JobDetail
+  /** 操作后通知父组件刷新列表 */
+  onChanged?: () => void
+  /** 紧凑模式，用于任务中心列表 */
+  compact?: boolean
+  className?: string
+}
+
+export function JobCard({ job, onChanged, compact = false, className }: JobCardProps) {
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+
+  const cancellable = isCancellable(job.status)
+  const finished = job.status === 'finished'
+
+  const handleCancel = async () => {
+    setBusy(true)
+    try {
+      await cancelJob(job.id)
+      toast.show('已请求取消，正在清理临时文件', 'info')
+      onChanged?.()
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : '取消失败', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    setBusy(true)
+    try {
+      await deleteJob(job.id)
+      toast.show('任务与文件已删除', 'success')
+      onChanged?.()
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : '删除失败', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(new URL(fileUrl(job.id), window.location.origin).toString())
+      toast.show('直链已复制', 'success')
+    } catch {
+      toast.show('复制失败，请手动从地址栏复制', 'error')
+    }
+  }
+
+  return (
+    <div
+      className={cn(
+        'rounded-2xl border border-border bg-surface transition duration-200',
+        compact ? 'p-4' : 'p-5',
+        className,
+      )}
+    >
+      <div className={cn('flex gap-4', compact ? 'items-start' : 'flex-col sm:flex-row')}>
+        {/* 缩略图 */}
+        {job.thumbnail ? (
+          <img
+            src={job.thumbnail}
+            alt=""
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            className={cn(
+              'shrink-0 rounded-xl border border-border bg-inset object-cover',
+              compact ? 'h-14 w-24' : 'aspect-video w-full sm:w-40',
+            )}
+          />
+        ) : (
+          <div
+            className={cn(
+              'flex shrink-0 items-center justify-center rounded-xl border border-border bg-inset text-muted',
+              compact ? 'h-14 w-24' : 'aspect-video w-full sm:w-40',
+            )}
+          >
+            <Download className="size-5" />
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              tone={statusTone(job.status)}
+              dot
+              pulse={job.status === 'downloading' || job.status === 'postprocessing'}
+            >
+              {STATUS_LABELS[job.status]}
+            </Badge>
+
+            {job.format_label && <Badge tone="neutral">{job.format_label}</Badge>}
+            {job.platform && <Badge tone="neutral">{job.platform}</Badge>}
+          </div>
+
+          <h3
+            className={cn(
+              'mt-2 font-semibold text-primary',
+              compact ? 'line-clamp-1 text-sm' : 'line-clamp-2 text-base',
+            )}
+            title={job.title}
+          >
+            {job.title}
+          </h3>
+
+          <p className="mt-1 text-xs text-muted">
+            {formatRelativeTime(job.created_at)}
+            {job.filename && !compact && (
+              <>
+                <span className="mx-1.5">·</span>
+                <span className="break-all">{job.filename}</span>
+              </>
+            )}
+          </p>
+
+          {/* 进度区：进行中或刚结束的任务才需要 */}
+          {cancellable && (
+            <div className="mt-3">
+              <ProgressBar value={job.progress} />
+
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary">
+                <span className="font-medium text-primary">
+                  {job.progress === null ? '进度未知' : `${job.progress.toFixed(1)}%`}
+                </span>
+
+                {job.total_bytes ? (
+                  <span>
+                    {formatBytes(job.downloaded_bytes)} / {formatBytes(job.total_bytes)}
+                  </span>
+                ) : (
+                  <span>已下载 {formatBytes(job.downloaded_bytes)}</span>
+                )}
+
+                {job.speed ? <span>{formatSpeed(job.speed)}</span> : null}
+                {job.eta !== null && job.eta !== undefined ? (
+                  <span>剩余 {formatEta(job.eta)}</span>
+                ) : null}
+
+                {job.total_bytes === null && (
+                  <span className="text-muted">总量未知，按已下载体积显示</span>
+                )}
+              </div>
+
+              {/* 阶段说明：合并音视频时分路下载，进度会从 0 重新开始 */}
+              {job.phase && (
+                <p className="mt-2 text-xs text-brand-light">
+                  {job.phase}
+                  {job.stream_index > 1 && ` · 第 ${job.stream_index} 路流`}
+                </p>
+              )}
+            </div>
+          )}
+
+          {finished && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary">
+              <span className="flex items-center gap-1.5 text-accent">
+                <CheckCircle2 className="size-3.5" />
+                文件已就绪
+              </span>
+              {job.filesize ? <span>{formatBytes(job.filesize)}</span> : null}
+            </div>
+          )}
+
+          {job.status === 'error' && job.error && (
+            <div className="mt-3 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2">
+              <XCircle className="mt-0.5 size-3.5 shrink-0 text-danger" />
+              <p className="text-xs leading-relaxed text-danger">{job.error}</p>
+            </div>
+          )}
+
+          {/* 操作区 */}
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            {finished && (
+              <>
+                <Button
+                  size="sm"
+                  icon={<Download className="size-3.5" />}
+                  onClick={() => {
+                    window.location.href = fileUrl(job.id, 'attachment')
+                  }}
+                >
+                  下载文件
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<ExternalLink className="size-3.5" />}
+                  onClick={() => window.open(fileUrl(job.id, 'inline'), '_blank', 'noopener')}
+                >
+                  在线预览
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<Copy className="size-3.5" />}
+                  onClick={() => void handleCopyLink()}
+                >
+                  复制直链
+                </Button>
+              </>
+            )}
+
+            {cancellable && (
+              <Button
+                size="sm"
+                variant="danger"
+                icon={<X className="size-3.5" />}
+                disabled={busy}
+                onClick={() => void handleCancel()}
+              >
+                取消
+              </Button>
+            )}
+
+            {!cancellable && (
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Trash2 className="size-3.5" />}
+                disabled={busy}
+                onClick={() => void handleDelete()}
+              >
+                删除
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** 把任务状态映射到徽章色调 */
+function statusTone(status: JobDetail['status']): 'brand' | 'accent' | 'danger' | 'neutral' {
+  switch (status) {
+    case 'downloading':
+    case 'postprocessing':
+      return 'brand'
+    case 'finished':
+      return 'accent'
+    case 'error':
+      return 'danger'
+    default:
+      return 'neutral'
+  }
+}
+
+/** 供其他模块复用的状态样式导出，避免重复定义 */
+export { STATUS_STYLES }
