@@ -65,7 +65,7 @@ def test_delete_race() -> None:
     settings.download_dir = temp_dir
     registry = JobRegistry()
 
-    def fake_download(url, format_id, out_dir, *, cancel_event, on_progress):
+    def fake_download(url, format_id, out_dir, *, cancel_event, on_progress, title_hint=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         for _ in range(50):
             if cancel_event.is_set():
