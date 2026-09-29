@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Iterator, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -16,7 +17,7 @@ from ..models import (
     JobCreateResponse,
     JobDetail,
 )
-from ..ytdlp_service import FORMAT_AUDIO_MP3, FORMAT_BEST
+from ..ytdlp_service import DOUYIN_DIRECT_PREFIX, FORMAT_AUDIO_MP3, FORMAT_BEST
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ router = APIRouter(tags=["jobs"])
 # SSE 响应头。
 # X-Accel-Buffering 用于禁用 nginx 及部分反向代理的响应缓冲，
 # 否则事件会被攒起来一次性下发，进度条就不动了。
-# 详见 docs/04-决策与踩坑记录.md 第 10 条。
+# 详见 `docs/开发文档.md` 第四部分第 10 条。
 _SSE_HEADERS = {
     "Cache-Control": "no-cache, no-transform",
     "Connection": "keep-alive",
@@ -56,13 +57,44 @@ async def create_job(payload: JobCreateRequest) -> JobCreateResponse:
 
 
 def _is_valid_format_id(value: str) -> bool:
-    """宽松校验：内置令牌，或由数字/字母/加号/斜杠/方括号/下划线/点/星号组成。"""
+    """宽松校验：内置令牌、抖音直链档位，或由数字/字母/加号/斜杠/方括号/下划线/点/星号组成。"""
     if value in (FORMAT_BEST, FORMAT_AUDIO_MP3, "__audio_m4a__"):
         return True
+    if value.startswith(DOUYIN_DIRECT_PREFIX):
+        return _is_valid_douyin_direct(value)
     if not value or len(value) > 200:
         return False
     allowed = set("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-_./[]*:=<>")
     return all(ch in allowed for ch in value)
+
+
+# 抖音直链只会来自这些 CDN 域名。format_id 由前端回传，属于外部输入，
+# 必须限定域名，否则等于把任意地址交给服务端去请求（SSRF）。
+_DOUYIN_CDN_SUFFIXES: tuple[str, ...] = (
+    "douyinvod.com",
+    "douyinpic.com",
+    "douyincdn.com",
+    "douyinstatic.com",
+    "snssdk.com",
+    "amemv.com",
+    "byteimg.com",
+    "ixigua.com",
+    "pstatp.com",
+)
+
+
+def _is_valid_douyin_direct(value: str) -> bool:
+    """校验抖音直链档位：`douyin::<aweme_id>::<https 直链>`。"""
+    payload = value[len(DOUYIN_DIRECT_PREFIX) :]
+    aweme_id, separator, direct_url = payload.partition("::")
+    if not separator or not aweme_id.isdigit() or not direct_url or len(direct_url) > 2000:
+        return False
+
+    parsed = urlparse(direct_url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        return False
+    host = (parsed.hostname or "").lower()
+    return any(host == suffix or host.endswith("." + suffix) for suffix in _DOUYIN_CDN_SUFFIXES)
 
 
 @router.get("/jobs", response_model=list[JobDetail], summary="任务列表")

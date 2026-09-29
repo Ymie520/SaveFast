@@ -1,4 +1,4 @@
-"""Pydantic 数据模型，即 API 契约。字段说明见 docs/02-方案设计.md 第四节。"""
+"""Pydantic 数据模型，即 API 契约。字段说明见 `docs/开发文档.md` 第二部分「API 契约」。"""
 
 from __future__ import annotations
 
@@ -77,6 +77,15 @@ class FormatOption(BaseModel):
     note: str = Field(default="", description="附加说明，如 '需合并音视频'")
 
 
+class SubtitleOption(BaseModel):
+    """视频可用的字幕轨道，仅描述可用性，不包含字幕正文。"""
+
+    language: str = Field(..., description="语言代码，如 zh-Hans 或 en")
+    name: Optional[str] = Field(default=None, description="平台提供的语言名称")
+    is_auto: bool = Field(default=False, description="是否为自动生成字幕")
+    formats: list[str] = Field(default_factory=list, description="可用格式，如 vtt、srt")
+
+
 class ParseResponse(BaseModel):
     url: str
     title: str
@@ -86,6 +95,53 @@ class ParseResponse(BaseModel):
     platform: str = Field(default="unknown", description="提取器名称，如 bilibili")
     webpage_url: Optional[str] = None
     formats: list[FormatOption] = Field(default_factory=list)
+    subtitles: list[SubtitleOption] = Field(default_factory=list)
+
+
+class SubtitleRequest(BaseModel):
+    url: str = Field(..., description="视频链接")
+    language: Optional[str] = Field(default=None, description="语言代码，为空时优先选择人工字幕")
+    is_auto: bool = Field(default=False, description="是否提取自动生成字幕")
+    format: str = Field(default="vtt", description="字幕格式：vtt 或 srt")
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("请输入视频链接")
+        if len(v) > 2048:
+            raise ValueError("链接过长，请确认粘贴的内容是否正确")
+        if not v.lower().startswith(("http://", "https://")):
+            raise ValueError("请输入以 http:// 或 https:// 开头的链接")
+        return v
+
+    @field_validator("language")
+    @classmethod
+    def validate_language(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        value = v.strip()
+        if not value or len(value) > 50 or any(ch in value for ch in " /\\\\\"'<>[]"):
+            raise ValueError("字幕语言代码不正确")
+        return value
+
+    @field_validator("format")
+    @classmethod
+    def validate_format(cls, v: str) -> str:
+        value = (v or "").lower().strip()
+        if value not in {"vtt", "srt"}:
+            raise ValueError("字幕格式只支持 vtt 或 srt")
+        return value
+
+
+class SubtitleResponse(BaseModel):
+    url: str
+    title: str
+    language: str
+    is_auto: bool
+    format: str
+    content: str
 
 
 # --------------------------------------------------------------------------
@@ -145,7 +201,7 @@ class JobDetail(BaseModel):
 
     # 合并下载时会有多路流（视频流 + 音频流），进度逐路从 0 到 100。
     # 这两个字段让前端能显示"正在下载视频流/音频流"，而不是让用户
-    # 看到进度条莫名重置。见 docs/04-决策与踩坑记录.md 第 14 条。
+    # 看到进度条莫名重置。见 `docs/开发文档.md` 第四部分第 14 条。
     stream_index: int = 1
     phase: Optional[str] = None
 

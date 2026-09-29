@@ -1,143 +1,57 @@
-/**
- * 顶部导航栏。
- *
- * 移动端折叠为抽屉：< md 断点显示汉堡按钮，点击展开纵向菜单。
- * 滚过一定距离后加毛玻璃背景，避免导航与内容文字糊在一起。
- */
-
 import { useEffect, useState } from 'react'
 import { Menu, X } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 
 import { Logo } from './Logo'
 import { Button } from '@/components/ui/Button'
+import { useToast } from '@/components/ui/Toast'
 import { cn } from '@/lib/cn'
 
 const NAV_ITEMS = [
-  { to: '/', label: '首页', end: true },
-  { to: '/download', label: '下载器', end: false },
+  { to: '/', label: '视频解析', end: true },
+  { to: '/features', label: '功能特性', end: false },
+  { to: '/plans', label: '套餐价格', end: false },
   { to: '/tasks', label: '任务中心', end: false },
 ]
 
 export function Navbar() {
   const [open, setOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
+  const toast = useToast()
+
+  /**
+   * 账号体系尚未开发。
+   *
+   * 登录与注册先只做占位提示，不渲染假表单、不伪造支付流程（见 `docs/开发文档.md` 第一部分）。
+   * 后续接入真实用户体系时，把这里替换成跳转 /login 与 /register 即可。
+   */
+  const showAccountPlaceholder = (action: '登录' | '注册') => {
+    toast.show(`${action}功能暂未开放，当前版本无需账号即可解析和下载`, 'info')
+  }
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 12)
+    const onScroll = () => setScrolled(window.scrollY > 8)
     onScroll()
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
-  // 锁定抽屉打开时的页面滚动
   useEffect(() => {
-    if (!open) {
-      return
-    }
+    if (!open) return
     const previous = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return () => { document.body.style.overflow = previous }
   }, [open])
 
-  return (
-    <header
-      className={cn(
-        'sticky top-0 z-40 transition-all duration-300',
-        scrolled ? 'border-b border-border bg-canvas/80 backdrop-blur-xl' : 'bg-transparent',
-      )}
-    >
-      <nav className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
-        <Logo />
-
-        {/* 桌面端导航 */}
-        <div className="hidden items-center gap-1 md:flex">
-          {NAV_ITEMS.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                cn(
-                  'rounded-lg px-4 py-2 text-sm font-medium transition-colors duration-200',
-                  isActive ? 'text-primary' : 'text-secondary hover:text-primary',
-                )
-              }
-            >
-              {item.label}
-            </NavLink>
-          ))}
-        </div>
-
-        <div className="hidden md:block">
-          <Button size="sm" variant="primary" onClick={() => scrollToId('hero-input')}>
-            立即下载
-          </Button>
-        </div>
-
-        {/* 移动端汉堡按钮 */}
-        <button
-          type="button"
-          className="flex size-10 items-center justify-center rounded-lg text-secondary transition-colors duration-200 hover:text-primary md:hidden"
-          onClick={() => setOpen((v) => !v)}
-          aria-label={open ? '关闭菜单' : '打开菜单'}
-          aria-expanded={open}
-        >
-          {open ? <X className="size-5" /> : <Menu className="size-5" />}
-        </button>
-      </nav>
-
-      {/* 移动端抽屉 */}
-      <div
-        className={cn(
-          'overflow-hidden border-t border-border bg-canvas/95 backdrop-blur-xl transition-[max-height] duration-300 md:hidden',
-          open ? 'max-h-80' : 'max-h-0 border-t-0',
-        )}
-      >
-        <div className="flex flex-col gap-1 px-4 py-4">
-          {NAV_ITEMS.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              onClick={() => setOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'rounded-lg px-4 py-3 text-base font-medium transition-colors duration-200',
-                  isActive
-                    ? 'bg-elevated text-primary'
-                    : 'text-secondary hover:bg-elevated/60 hover:text-primary',
-                )
-              }
-            >
-              {item.label}
-            </NavLink>
-          ))}
-          <Button
-            fullWidth
-            className="mt-2"
-            onClick={() => {
-              setOpen(false)
-              scrollToId('hero-input')
-            }}
-          >
-            立即下载
-          </Button>
-        </div>
-      </div>
-    </header>
-  )
-}
-
-/** 平滑滚动到指定 id 的元素 */
-function scrollToId(id: string) {
-  const element = document.getElementById(id)
-  if (element) {
-    element.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    // 滚动后把焦点交给输入框，用户可直接粘贴
-    const input = element.querySelector('input')
-    input?.focus()
-  }
+  return <header className={cn('sticky top-0 z-40 bg-surface transition-shadow duration-200', scrolled && 'shadow-sm')}>
+    <nav className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4 sm:px-6">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-3"><Logo /><span className="hidden rounded bg-elevated px-2 py-1 text-[10px] text-muted sm:inline">本地视频下载工具</span></div>
+      <div className="hidden items-center gap-6 md:flex">{NAV_ITEMS.map((item) => <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => cn('rounded-md px-2 py-1.5 text-xs transition-colors', isActive ? 'bg-brand/10 text-brand' : 'text-secondary hover:bg-elevated hover:text-primary')}>{item.label}</NavLink>)}</div>
+      <div className="hidden items-center gap-4 md:flex"><button type="button" className="text-xs text-secondary hover:text-primary" onClick={() => showAccountPlaceholder('登录')}>登录</button><Button size="sm" className="h-8 rounded-full px-4 text-xs" onClick={() => showAccountPlaceholder('注册')}>注册</Button></div>
+      <button type="button" className="flex size-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary md:hidden" onClick={() => setOpen((value) => !value)} aria-label={open ? '关闭菜单' : '打开菜单'} aria-expanded={open}>{open ? <X className="size-5" /> : <Menu className="size-5" />}</button>
+    </nav>
+    <div className={cn('overflow-hidden border-t border-border bg-surface transition-[max-height] duration-200 md:hidden', open ? 'max-h-96' : 'max-h-0 border-t-0')}>
+      <div className="flex flex-col gap-1 px-4 py-3">{NAV_ITEMS.map((item) => <NavLink key={item.to} to={item.to} end={item.end} onClick={() => setOpen(false)} className={({ isActive }) => cn('rounded-lg px-3 py-2.5 text-sm', isActive ? 'bg-brand/10 text-brand' : 'text-secondary hover:bg-elevated')}>{item.label}</NavLink>)}<button type="button" className="mt-1 rounded-lg px-3 py-2.5 text-left text-sm text-secondary hover:bg-elevated" onClick={() => { setOpen(false); showAccountPlaceholder('登录') }}>登录</button><Button fullWidth className="mt-1 rounded-full" onClick={() => { setOpen(false); showAccountPlaceholder('注册') }}>注册</Button></div>
+    </div>
+  </header>
 }

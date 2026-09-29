@@ -1,17 +1,16 @@
 /**
  * 应用根组件与路由表。
  *
- * 三个视图对应 docs/02-方案设计.md 第一节的架构图：
- *   /          首页营销页
- *   /download  下载器
- *   /tasks     任务中心
+ * 营销内容拆分为首页、功能中心和会员方案；下载器与任务中心保持独立工具页。
  */
 
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { ToastProvider } from '@/components/ui/Toast'
 import { DownloadView } from '@/views/DownloadView'
+import { FeaturesView } from '@/views/FeaturesView'
 import { HomeView } from '@/views/HomeView'
+import { PlansView } from '@/views/PlansView'
 import { TasksView } from '@/views/TasksView'
 
 export default function App() {
@@ -20,9 +19,10 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<HomeView />} />
+          <Route path="/features" element={<FeaturesView />} />
+          <Route path="/plans" element={<PlansView />} />
           <Route path="/download" element={<DownloadView />} />
           <Route path="/tasks" element={<TasksView />} />
-          {/* 未知路径统一回到首页，避免出现空白页 */}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>

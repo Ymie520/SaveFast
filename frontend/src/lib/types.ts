@@ -28,6 +28,13 @@ export interface FormatOption {
   note: string
 }
 
+export interface SubtitleOption {
+  language: string
+  name: string | null
+  is_auto: boolean
+  formats: string[]
+}
+
 /** POST /api/parse 的响应 */
 export interface ParseResponse {
   url: string
@@ -38,6 +45,16 @@ export interface ParseResponse {
   platform: string
   webpage_url: string | null
   formats: FormatOption[]
+  subtitles: SubtitleOption[]
+}
+
+export interface SubtitleResponse {
+  url: string
+  title: string
+  language: string
+  is_auto: boolean
+  format: string
+  content: string
 }
 
 /** 任务的完整状态，用于列表与详情 */

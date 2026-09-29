@@ -2,7 +2,7 @@
  * 入场动画 hook。
  *
  * 用 IntersectionObserver 在元素首次进入视口时触发一次淡入上移，
- * 回滚不重播（见 docs/03-设计规范.md 第五节）。
+ * 回滚不重播（见 `docs/开发文档.md` 第三部分「响应式要求」）。
  *
  * 实现上返回一个 ref 与一个 data-reveal 状态值：
  *   - 初始 pending（不可见）

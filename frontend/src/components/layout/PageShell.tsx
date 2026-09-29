@@ -8,7 +8,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AlertTriangle, X } from 'lucide-react'
 
-import { BackgroundDots } from './BackgroundDots'
 import { Footer } from './Footer'
 import { Navbar } from './Navbar'
 import { health } from '@/lib/api'
@@ -48,12 +47,11 @@ export function PageShell({ children, withFooter = true, className }: PageShellP
   const showWarning = ffmpegWarning !== null && !dismissed
 
   return (
-    <div className={cn('relative flex min-h-screen flex-col', className)}>
-      <BackgroundDots />
+    <div className={cn('relative flex min-h-screen flex-col bg-canvas', className)}>
       <Navbar />
 
       {showWarning && (
-        <div className="border-b border-warning/30 bg-warning/10">
+        <div className="border-b border-warning/20 bg-warning/5">
           <div className="mx-auto flex max-w-6xl items-start gap-3 px-4 py-3 sm:px-6">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
             <p className="flex-1 text-sm text-warning">{ffmpegWarning}</p>

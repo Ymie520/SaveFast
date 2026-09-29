@@ -17,7 +17,7 @@ yt-dlp 在音视频合并、转码、元数据提取时依赖 ffmpeg，并且**�
 2. 系统 PATH 中同时存在 ffmpeg 与 ffprobe
 3. static-ffmpeg 从 GitHub 下载并缓存（首次约 100MB）
 
-细节见 docs/04-决策与踩坑记录.md 第 3 条。
+细节见 `docs/开发文档.md` 第四部分第 3 条。
 """
 
 from __future__ import annotations

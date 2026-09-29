@@ -1,7 +1,7 @@
 /**
  * 进度条组件。
  *
- * 两种形态（见 docs/03-设计规范.md 与 docs/04 第 9 条）：
+ * 两种形态（见 `docs/开发文档.md` 第三部分与第四部分第 9 条）：
  *   - 确定进度：progress 为 0-100，紫到青的渐变填充 + 斜条纹流动光效
  *   - 不确定进度：progress 为 null（total_bytes 未知，如 HLS 直播流），
  *     改左右往复动画，避免显示误导性的百分比
@@ -86,8 +86,8 @@ export function ProgressRing({
       <svg width={size} height={size} className="-rotate-90" aria-hidden="true">
         <defs>
           <linearGradient id="ring-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#8B5CF6" />
-            <stop offset="100%" stopColor="#22D3EE" />
+            <stop offset="0%" stopColor="var(--color-brand)" />
+            <stop offset="100%" stopColor="var(--color-accent)" />
           </linearGradient>
         </defs>
 
@@ -96,7 +96,7 @@ export function ProgressRing({
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke="rgba(139, 92, 246, 0.12)"
+          stroke="var(--color-border)"
           strokeWidth={strokeWidth}
         />
 

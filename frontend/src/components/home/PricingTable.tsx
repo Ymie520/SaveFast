@@ -1,7 +1,7 @@
 /**
  * 定价表。
  *
- * 本期没有真实支付通道（见 docs/01-需求分析.md 第二节「本期明确不做」），
+ * 本期没有真实支付通道（见 `docs/开发文档.md` 第一部分「本期明确不做」），
  * 所有付费档位的按钮点击后给出「即将上线」提示，不做假的支付跳转。
  * 免费档的按钮是真实可用的——它只是滚动到页面顶部的输入框。
  *
@@ -9,6 +9,7 @@
  */
 
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Check, Sparkles } from 'lucide-react'
 
 import { Button } from '@/components/ui/Button'
@@ -64,7 +65,7 @@ const PLANS: Plan[] = [
     ],
     highlighted: true,
     available: false,
-    cta: '即将上线',
+    cta: '预约开通',
   },
   {
     id: 'pro',
@@ -80,31 +81,31 @@ const PLANS: Plan[] = [
       '优先使用新平台适配',
     ],
     available: false,
-    cta: '即将上线',
+    cta: '预约开通',
   },
 ]
 
 export function PricingTable() {
   const [ref, state] = useReveal<HTMLDivElement>()
   const toast = useToast()
+  const navigate = useNavigate()
   const [hovered, setHovered] = useState<string | null>(null)
 
   const handleSelect = (plan: Plan) => {
     if (plan.available) {
-      document.getElementById('hero-input')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      document.getElementById('hero-input')?.querySelector('input')?.focus()
+      navigate('/')
       return
     }
     toast.show(`${plan.name} 档还在开发中，当前版本所有功能免费开放`, 'info')
   }
 
   return (
-    <section className="px-4 py-20 sm:px-6">
+    <section className="px-4 py-10 sm:px-6 sm:py-12">
       <div ref={ref} data-reveal={state} className="mx-auto max-w-5xl">
         <div className="text-center">
-          <h2 className="text-3xl font-bold text-primary md:text-4xl">简单透明的定价</h2>
+          <h2 className="text-3xl font-bold text-primary md:text-4xl">选择适合你的工作方式</h2>
           <p className="mt-4 text-lg text-secondary">
-            当前版本完全免费。AI 能力上线后才会开放付费档位
+            当前版本完全免费。Plus 和 Pro 代表后续能力方向，预约不会产生支付或额度扣减
           </p>
         </div>
 
@@ -117,21 +118,20 @@ export function PricingTable() {
                 onMouseEnter={() => setHovered(plan.id)}
                 onMouseLeave={() => setHovered(null)}
                 className={cn(
-                  'relative flex flex-col rounded-2xl p-px transition duration-200',
-                  plan.highlighted ? 'glow-ring lg:-mt-4 lg:mb-4' : 'bg-border',
+                  'relative flex flex-col rounded-xl border border-border bg-surface p-0 shadow-sm transition duration-200',
+                  plan.highlighted ? 'border-brand/40' : '',
                   !plan.highlighted && 'hover:-translate-y-0.5',
                 )}
               >
                 {plan.highlighted && (
-                  <span className="absolute -top-3 left-1/2 z-10 -translate-x-1/2 rounded-full bg-gradient-to-r from-brand to-accent px-3 py-1 text-xs font-semibold text-canvas">
+                  <span className="absolute -top-3 left-1/2 z-10 -translate-x-1/2 rounded-full bg-brand px-3 py-1 text-xs font-semibold text-white">
                     推荐
                   </span>
                 )}
 
                 <div
                   className={cn(
-                    // 内层圆角比外层少 1px，与外层 p-px 配合避免缝隙
-                    'flex h-full flex-col rounded-[15px] bg-surface p-6',
+                    'flex h-full flex-col rounded-xl bg-surface p-5',
                     isActive && 'bg-elevated',
                   )}
                 >
@@ -178,7 +178,7 @@ export function PricingTable() {
         </div>
 
         <p className="mt-8 text-center text-sm text-muted">
-          付费档位上线后将支持 7 天无风险，随时可退。当前版本无任何付费入口。
+          当前没有账号、支付和真实额度校验；会员方案上线前，所有功能免费开放。
         </p>
       </div>
     </section>

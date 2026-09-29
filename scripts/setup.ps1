@@ -1,7 +1,7 @@
 ﻿# VidGrab 初始化脚本
 #
 # 做四件事（全部幂等，可重复执行）：
-#   1. 用 Python 3.12 建独立 venv（不要用 Anaconda 的 3.14，见 docs/04-决策与踩坑记录.md 第 1 条）
+#   1. 用 Python 3.12 建独立 venv（不要用 Anaconda 的 3.14，见 `docs/开发文档.md` 第四部分第 1 条）
 #   2. 安装 requirements.txt 中的后端依赖
 #   3. 预热 ffmpeg 与 ffprobe 二进制（首次约 100MB，提前下载避免首次下载视频时卡住）
 #   4. 安装前端 npm 依赖
@@ -175,6 +175,51 @@ if ($SkipFrontend) {
             Pop-Location
         }
     }
+}
+
+# --------------------------------------------------------------------------
+# 6. 检查 YouTube JavaScript runtime
+# --------------------------------------------------------------------------
+Write-Step "检查 YouTube JavaScript runtime"
+$deno = Get-Command "deno" -ErrorAction SilentlyContinue
+$node = Get-Command "node" -ErrorAction SilentlyContinue
+if ($deno) {
+    $denoVersion = & deno --version 2>&1 | Select-Object -First 1
+    Write-Ok "检测到 Deno（$denoVersion），YouTube EJS 可用"
+} elseif ($node) {
+    $nodeVersion = (& node --version 2>&1).ToString().Trim()
+    $nodeMajor = 0
+    if ($nodeVersion -match '^v(\d+)') {
+        $nodeMajor = [int]$Matches[1]
+    }
+    if ($nodeMajor -ge 22) {
+        Write-Ok "检测到 Node（$nodeVersion），YouTube EJS 可用"
+    } else {
+        Write-Warn "检测到 Node（$nodeVersion），但 yt-dlp YouTube EJS 需要 Node 22+，请升级 Node。"
+    }
+} else {
+    Write-Warn "未检测到 Deno 或 Node。YouTube 解析需要 JavaScript runtime，请安装 Node 22+ 或 Deno 2.3+。"
+}
+
+# --------------------------------------------------------------------------
+# 7. 检查抖音取流所需的本机浏览器
+# --------------------------------------------------------------------------
+Write-Step "检查抖音取流浏览器"
+
+# 抖音详情接口要求页面脚本签名，后端改用无头浏览器执行页面脚本。
+# Playwright 复用系统已安装的 Edge/Chrome，不需要额外下载浏览器内核。
+$browserPaths = @(
+    "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+    "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+    "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+    "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+    "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
+)
+$foundBrowser = $browserPaths | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($foundBrowser) {
+    Write-Ok "检测到浏览器：$foundBrowser，抖音解析可用"
+} else {
+    Write-Warn "未检测到 Edge 或 Chrome。抖音解析需要本机浏览器，其它平台不受影响。"
 }
 
 # --------------------------------------------------------------------------

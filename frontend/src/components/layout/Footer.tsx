@@ -3,7 +3,7 @@
  *
  * 含品牌、三列链接与合规声明。
  * 合规声明是必需的：项目基于 yt-dlp，需明确版权责任由使用者承担
- * （见 docs/01-需求分析.md 第七节）。
+ * （见 `docs/开发文档.md` 第一部分「合规声明」）。
  */
 
 import { Code2, Mail } from 'lucide-react'
@@ -15,17 +15,18 @@ const LINK_GROUPS: { title: string; links: { label: string; to: string }[] }[] =
   {
     title: '产品',
     links: [
-      { label: '下载器', to: '/download' },
+      { label: '视频解析', to: '/' },
+      { label: '功能特性', to: '/features' },
+      { label: '套餐价格', to: '/plans' },
       { label: '任务中心', to: '/tasks' },
-      { label: '支持平台', to: '/' },
     ],
   },
   {
-    title: '即将上线',
+    title: '功能与规划',
     links: [
-      { label: 'AI 视频总结', to: '/' },
-      { label: '字幕翻译', to: '/' },
-      { label: '思维导图', to: '/' },
+      { label: '功能特性', to: '/features' },
+      { label: '字幕提取', to: '/features' },
+      { label: 'AI 视频总结', to: '/features' },
     ],
   },
   {
@@ -40,7 +41,7 @@ const LINK_GROUPS: { title: string; links: { label: string; to: string }[] }[] =
 
 export function Footer() {
   return (
-    <footer className="mt-24 border-t border-border bg-surface/40">
+    <footer className="border-t border-border bg-surface">
       <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
         <div className="grid gap-10 md:grid-cols-[1.5fr_repeat(3,1fr)]">
           <div>

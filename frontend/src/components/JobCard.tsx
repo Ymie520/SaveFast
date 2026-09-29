@@ -3,14 +3,14 @@
  *
  * 两个视图共用（下载器显示单个任务，任务中心显示列表）。
  *
- * 处理了两个容易让用户误判的细节（见 docs/04-决策与踩坑记录.md 第 9、14 条）：
+ * 处理了两个容易让用户误判的细节（见 `docs/开发文档.md` 第四部分第 9、14 条）：
  *   1. progress 为 null 时渲染往复动画条，而不是假装是 0%
  *   2. 合并音视频时会分路下载，进度逐路从 0 到 100，
  *      因此必须显示「第几路 / 阶段」，否则用户会以为进度条出问题
  */
 
 import { useState } from 'react'
-import { CheckCircle2, Copy, Download, ExternalLink, Trash2, X, XCircle } from 'lucide-react'
+import { CheckCircle2, Copy, Download, ExternalLink, Loader2, Trash2, X, XCircle } from 'lucide-react'
 
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -19,6 +19,7 @@ import { useToast } from '@/components/ui/Toast'
 import { cancelJob, deleteJob, fileUrl } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatEta, formatRelativeTime, formatSpeed } from '@/lib/format'
+import { canPickSaveLocation, downloadViaAnchor, pickSaveLocation, safeFileName, saveUrlToHandle } from '@/lib/saveFile'
 import type { JobDetail } from '@/lib/types'
 import { STATUS_LABELS, STATUS_STYLES, isCancellable } from '@/lib/useJobStream'
 
@@ -34,6 +35,8 @@ interface JobCardProps {
 export function JobCard({ job, onChanged, compact = false, className }: JobCardProps) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [savedBytes, setSavedBytes] = useState<number | null>(null)
 
   const cancellable = isCancellable(job.status)
   const finished = job.status === 'finished'
@@ -48,6 +51,48 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
       toast.show(err instanceof Error ? err.message : '取消失败', 'error')
     } finally {
       setBusy(false)
+    }
+  }
+
+  /**
+   * 保存文件到用户选定的位置。
+   *
+   * 先弹系统对话框再拉取文件：`showSaveFilePicker()` 要求瞬时用户激活，
+   * 只能在点击处理器里直接调用。旧实现用 `window.location.href` 触发下载，
+   * 落点固定在浏览器默认目录，用户无法选择。
+   */
+  const handleSave = async () => {
+    const filename = job.filename ?? `${safeFileName(job.title)}.mp4`
+
+    if (!canPickSaveLocation()) {
+      // 不支持文件选择的环境：交给浏览器默认目录
+      downloadViaAnchor(fileUrl(job.id, 'attachment'), filename)
+      toast.show('已交给浏览器保存，请查看下载目录', 'success')
+      return
+    }
+
+    let handle: FileSystemFileHandle | null = null
+    try {
+      handle = await pickSaveLocation(filename)
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : '无法打开保存对话框', 'error')
+      return
+    }
+    if (!handle) {
+      return
+    }
+
+    setSaving(true)
+    setSavedBytes(0)
+    try {
+      const written = await saveUrlToHandle(fileUrl(job.id), handle, (value) => setSavedBytes(value))
+      setSavedBytes(written)
+      toast.show(`已保存到所选位置（${formatBytes(written)}）`, 'success')
+    } catch (err) {
+      setSavedBytes(null)
+      toast.show(err instanceof Error ? err.message : '写入文件失败', 'error')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -76,7 +121,7 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
   return (
     <div
       className={cn(
-        'rounded-2xl border border-border bg-surface transition duration-200',
+        'rounded-2xl border border-border bg-surface shadow-sm transition duration-200',
         compact ? 'p-4' : 'p-5',
         className,
       )}
@@ -200,12 +245,11 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
               <>
                 <Button
                   size="sm"
-                  icon={<Download className="size-3.5" />}
-                  onClick={() => {
-                    window.location.href = fileUrl(job.id, 'attachment')
-                  }}
+                  icon={saving ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+                  disabled={saving}
+                  onClick={() => void handleSave()}
                 >
-                  下载文件
+                  {saving && savedBytes !== null ? `保存中 ${formatBytes(savedBytes)}` : '下载并选择保存位置'}
                 </Button>
                 <Button
                   size="sm"

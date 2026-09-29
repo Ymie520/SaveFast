@@ -14,6 +14,7 @@ import type {
   JobCreateResponse,
   JobDetail,
   ParseResponse,
+  SubtitleResponse,
 } from './types'
 
 /** 与后端约定的 API 前缀。开发期由 Vite 代理转发，生产期由 FastAPI 同源托管。 */
@@ -99,6 +100,24 @@ export function parseUrl(url: string, signal?: AbortSignal): Promise<ParseRespon
     method: 'POST',
     body: JSON.stringify({ url }),
     signal,
+  }).then((result) => ({
+    ...result,
+    // 兼容后端热更新前已经启动的旧进程：旧响应没有 subtitles 字段。
+    // 统一归一化后，下载器页面不会因字段缺失而整页崩溃。
+    formats: Array.isArray(result.formats) ? result.formats : [],
+    subtitles: Array.isArray(result.subtitles) ? result.subtitles : [],
+  }))
+}
+
+export function extractSubtitle(payload: {
+  url: string
+  language: string
+  is_auto: boolean
+  format: 'vtt' | 'srt'
+}): Promise<SubtitleResponse> {
+  return request<SubtitleResponse>('/subtitles', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   })
 }
 

@@ -1,7 +1,7 @@
 /**
  * 按钮组件。
  *
- * 三个变体见 docs/03-设计规范.md 第四节：
+ * 三个变体见 `docs/开发文档.md` 第三部分「组件规范」：
  *   - primary：页面主行动（解析、下载），渐变紫底 + 悬停辉光
  *   - secondary：次要操作（取消、复制），抬升底色 + 描边
  *   - ghost：导航与图标按钮，透明底
@@ -31,9 +31,9 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANT_STYLES: Record<Variant, string> = {
   primary:
-    'bg-gradient-to-r from-brand to-brand-light text-canvas font-semibold shadow-md hover:shadow-glow',
-  secondary: 'bg-elevated border border-border text-primary hover:border-border-strong',
-  ghost: 'bg-transparent text-secondary hover:text-primary hover:bg-elevated/60',
+    'bg-brand text-white font-semibold hover:bg-brand-hover',
+  secondary: 'bg-white border border-border text-primary shadow-sm hover:border-border-strong hover:bg-elevated',
+  ghost: 'bg-transparent text-secondary hover:text-brand hover:bg-elevated',
   danger: 'bg-danger/15 text-danger border border-danger/30 hover:bg-danger/25',
 }
 

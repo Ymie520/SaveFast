@@ -82,11 +82,19 @@ class Job:
         self.updated_at = self.created_at
 
         self.cancel_event = threading.Event()
+        self._deleted = threading.Event()
         self._lock = threading.RLock()
 
         self.output_dir = Path(settings.download_dir) / job_id
 
     # -- 状态读写 ---------------------------------------------------------
+
+    def is_deleted(self) -> bool:
+        return self._deleted.is_set()
+
+    def mark_deleted(self) -> None:
+        self._deleted.set()
+        self.cancel_event.set()
 
     def snapshot(self) -> JobDetail:
         with self._lock:
@@ -246,17 +254,24 @@ class JobRegistry:
     # -- 持久化 -----------------------------------------------------------
 
     def _persist(self, job: Job) -> None:
-        """把任务元数据写入 job.json，供重启后恢复。"""
-        try:
-            job.output_dir.mkdir(parents=True, exist_ok=True)
-            tmp = job.output_dir / "job.json.tmp"
-            tmp.write_text(
-                json.dumps(job.to_json(), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            tmp.replace(job.output_dir / "job.json")
-        except OSError as exc:
-            logger.warning("持久化任务失败 %s: %s", job.id, exc)
+        """把任务元数据写入 job.json，供重启后恢复。
+
+        删除任务与 worker 线程可能同时发生。持有注册表锁写入，并先确认对象
+        仍是注册表中的同一个任务，避免删除后 worker 又把 job.json 写回来。
+        """
+        with self._lock:
+            if self._jobs.get(job.id) is not job:
+                return
+            try:
+                job.output_dir.mkdir(parents=True, exist_ok=True)
+                tmp = job.output_dir / "job.json.tmp"
+                tmp.write_text(
+                    json.dumps(job.to_json(), ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                tmp.replace(job.output_dir / "job.json")
+            except OSError as exc:
+                logger.warning("持久化任务失败 %s: %s", job.id, exc)
 
     # -- 事件分发 ---------------------------------------------------------
 
@@ -276,9 +291,13 @@ class JobRegistry:
 
     def _broadcast(self, job: Job) -> None:
         """向所有订阅者推送最新状态。队列满时丢弃最旧消息，避免阻塞 worker。"""
-        payload = job.snapshot().model_dump(mode="json")
         with self._lock:
+            # 删除后 worker 可能还会收到最后一个回调，不再向已删除任务的
+            # 订阅者发送状态，避免前端重新看到已经消失的任务。
+            if self._jobs.get(job.id) is not job:
+                return
             subs = list(self._subscribers.get(job.id, ()))
+        payload = job.snapshot().model_dump(mode="json")
         for q in subs:
             try:
                 q.put_nowait(payload)
@@ -363,10 +382,17 @@ class JobRegistry:
         with self._lock:
             self._futures.pop(job_id, None)
 
+    def _cleanup_worker_files(self, job: Job) -> None:
+        """清理失败/取消任务的产物；已删除任务直接移除整个目录。"""
+        if job.is_deleted():
+            shutil.rmtree(job.output_dir, ignore_errors=True)
+        else:
+            ytdlp_service.cleanup_partial_files(job.output_dir)
+
     def _run(self, job: Job) -> None:
         """worker 线程主体。所有异常都必须在这里被捕获并写入任务状态。"""
         # 已被取消的任务（提交后、执行前取消）
-        if job.cancel_event.is_set():
+        if job.cancel_event.is_set() or job.is_deleted():
             self._mark_cancelled(job)
             return
 
@@ -377,6 +403,8 @@ class JobRegistry:
 
         def on_progress(info: ProgressInfo) -> None:
             """进度回调，在 worker 线程中执行。"""
+            if job.is_deleted():
+                return
             with job._lock:
                 if info.status == "postprocessing":
                     job.status = JobStatus.POSTPROCESSING
@@ -421,15 +449,16 @@ class JobRegistry:
                 job.output_dir,
                 cancel_event=job.cancel_event,
                 on_progress=on_progress,
+                title_hint=job.title,
             )
         except DownloadCancelled:
             logger.info("任务已取消 job=%s", job.id)
-            ytdlp_service.cleanup_partial_files(job.output_dir)
+            self._cleanup_worker_files(job)
             self._mark_cancelled(job)
             return
         except DownloadFailed as exc:
             logger.warning("任务失败 job=%s reason=%s", job.id, exc.message)
-            ytdlp_service.cleanup_partial_files(job.output_dir)
+            self._cleanup_worker_files(job)
             with job._lock:
                 job.status = JobStatus.ERROR
                 job.error = exc.message
@@ -442,7 +471,7 @@ class JobRegistry:
             return
         except Exception as exc:  # noqa: BLE001 - 兜底，防止 worker 线程静默死亡
             logger.exception("任务发生未预期错误 job=%s", job.id)
-            ytdlp_service.cleanup_partial_files(job.output_dir)
+            self._cleanup_worker_files(job)
             with job._lock:
                 job.status = JobStatus.ERROR
                 job.error = f"内部错误：{exc}"
@@ -452,6 +481,12 @@ class JobRegistry:
                 job.updated_at = _now()
             self._persist(job)
             self._broadcast(job)
+            return
+
+        # 删除可能发生在 yt-dlp 返回成功之后。此时任务已不再属于注册表，
+        # 丢弃产物并结束 worker，避免删除后又把完成状态写回磁盘。
+        if job.is_deleted():
+            self._cleanup_worker_files(job)
             return
 
         # 成功
@@ -518,16 +553,17 @@ class JobRegistry:
 
     def delete(self, job_id: str) -> bool:
         """删除任务记录与磁盘产物。进行中的任务会先被取消。"""
-        job = self.get(job_id)
-        if job is None:
-            return False
-
-        if not job.is_terminal():
-            job.cancel_event.set()
-
+        # 先拿注册表锁，再拿任务锁，与 _persist 保持一致，避免锁顺序死锁。
         with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return False
+            # 无论任务是否已结束都标记为删除，防止极窄竞态下的 worker
+            # 延迟回调重新广播或落盘。
+            job.mark_deleted()
             self._jobs.pop(job_id, None)
             self._futures.pop(job_id, None)
+            self._subscribers.pop(job_id, None)
 
         try:
             if job.output_dir.is_dir():

@@ -1,12 +1,13 @@
 """应用配置。
 
 所有可调参数集中在此，通过环境变量或 .env 文件覆盖。
-配置项说明见 docs/02-方案设计.md 第七节。
+配置项说明见 `docs/开发文档.md` 第二部分「配置项」。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -36,12 +37,19 @@ class Settings(BaseSettings):
     # --- 下载行为 ---
     # 并发下载数。yt-dlp 同步阻塞，靠线程池并发，默认 2 避免占满带宽。
     max_concurrent_downloads: int = 2
-    # 解析超时（秒）
-    parse_timeout: int = 30
+    # 解析超时（秒）。抖音走无头浏览器取流，冷启动约 10-15 秒，因此留出更宽裕的预算。
+    parse_timeout: int = 45
     # 任务与文件保留时长（小时），用于清理过期任务
     job_ttl_hours: int = 24
     # 单个视频最大时长限制（秒），0 表示不限制
     max_video_duration: int = 0
+
+    # --- 平台兼容 ---
+    # 未显式配置时优先读取本机 Chrome 的抖音会话 Cookie；抖音网页接口会校验新鲜会话。
+    douyin_cookie_browser: Optional[str] = "chrome"
+    douyin_cookie_file: Optional[Path] = None
+    # 也支持直接填写浏览器导出的 Cookie 请求头，适合浏览器配置未被 yt-dlp 识别的情况。
+    douyin_cookie: Optional[str] = None
 
     # --- 公网部署开关 ---
     # 打开后会启用限流与免费额度检查。本期未实现限流逻辑，仅预留。
