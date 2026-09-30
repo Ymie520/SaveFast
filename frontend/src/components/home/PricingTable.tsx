@@ -100,8 +100,8 @@ export function PricingTable() {
   }
 
   return (
-    <section className="px-4 py-10 sm:px-6 sm:py-12">
-      <div ref={ref} data-reveal={state} className="mx-auto max-w-5xl">
+    <section className="px-4 py-14 sm:px-6 sm:py-16 lg:px-8">
+      <div ref={ref} data-reveal={state} className="mx-auto max-w-page">
         <div className="text-center">
           <h2 className="text-3xl font-bold text-primary md:text-4xl">选择适合你的工作方式</h2>
           <p className="mt-4 text-lg text-secondary">
@@ -118,7 +118,7 @@ export function PricingTable() {
                 onMouseEnter={() => setHovered(plan.id)}
                 onMouseLeave={() => setHovered(null)}
                 className={cn(
-                  'relative flex flex-col rounded-xl border border-border bg-surface p-0 shadow-sm transition duration-200',
+                  'relative flex flex-col rounded-2xl border border-border bg-surface p-0 shadow-sm transition duration-200',
                   plan.highlighted ? 'border-brand/40' : '',
                   !plan.highlighted && 'hover:-translate-y-0.5',
                 )}
@@ -131,7 +131,7 @@ export function PricingTable() {
 
                 <div
                   className={cn(
-                    'flex h-full flex-col rounded-xl bg-surface p-5',
+                    'flex h-full flex-col rounded-2xl bg-surface p-6',
                     isActive && 'bg-elevated',
                   )}
                 >
@@ -140,7 +140,7 @@ export function PricingTable() {
                     {!plan.available && <Sparkles className="size-4 text-brand-light" />}
                   </div>
 
-                  <p className="mt-1 text-sm text-secondary">{plan.description}</p>
+                  <p className="mt-2 text-sm leading-relaxed text-secondary">{plan.description}</p>
 
                   <p className="mt-6 flex items-baseline gap-1">
                     <span className="text-4xl font-bold tracking-tight text-primary">

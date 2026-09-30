@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -36,10 +37,10 @@ from urllib.request import Request, urlopen
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled, DownloadError, ExtractorError, sanitize_filename
 
-from . import douyin_browser
+from . import bilibili_subtitles, douyin_browser
 # 直链档位前缀对路由层可见：创建任务时要据此校验（并限制目标域名）
 from .douyin_browser import DOUYIN_DIRECT_PREFIX
-from .ffmpeg_env import ffmpeg_location
+from .ffmpeg_env import ffmpeg_location, resolve_ffmpeg
 from .config import settings
 from .models import FormatKind, FormatOption, ParseResponse, SubtitleOption
 
@@ -52,6 +53,26 @@ FORMAT_AUDIO_M4A = "__audio_m4a__"
 
 # 临时文件后缀，用于识别未完成的文件
 _TEMP_SUFFIXES = (".part", ".ytdl", ".temp", ".tmp")
+
+# 字幕文件后缀。产品语义是「字幕内嵌进视频」，这些文件只是 yt-dlp 内嵌前的
+# 中间产物，既不能算最终产物（否则会被当成「体积最大的正片」的竞争者），
+# 也不能在取消后残留。
+_SUBTITLE_SUFFIXES = (".vtt", ".srt", ".ass", ".lrc")
+
+# `extract_subtitle` 真正能读回来的字幕后缀。
+#
+# 为什么不是只认调用方请求的那一种：**落盘后缀由字幕项自身的 ext 决定，
+# `subtitlesformat` 只是一个偏好**（见 yt-dlp 的 `_write_subtitles()`，
+# 它用 `sub_info['ext']` 拼文件名；`process_subtitles()` 在偏好里找不到匹配时
+# 会降级用 `formats[-1]`，只给一条 warning，不会失败）。
+# B站 的字幕轨道只有 srt 这一种格式，所以请求 vtt 时实际写出的是 `.srt` 文件——
+# 只按请求格式收集会一个文件都找不到，把「取到了字幕」误判成
+# 「平台未返回字幕正文」（实测确认）。
+_READABLE_SUBTITLE_SUFFIXES = (".vtt", ".srt")
+
+# 内嵌时统一索取 VTT：mp4 容器里 ffmpeg 会把文本字幕转成 mov_text，
+# 而 ASS 这类带样式的字幕内嵌进 mp4 会丢样式（yt-dlp 源码里对此只给 warning）。
+_EMBED_SUBTITLE_FORMAT = "vtt"
 
 # yt-dlp 在合并下载时产生的中间流文件，文件名形如
 # "标题 [BV1GJ411x7h7].f30016.mp4"，其中紧跟 [格式id] 之后的 ".f<格式ID>." 是识别特征。
@@ -87,6 +108,15 @@ class SubtitleError(Exception):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+
+
+class NoSubtitleError(SubtitleError):
+    """平台确实没有可用的字幕轨道。
+
+    与普通 SubtitleError 分开是有意的：只有「这个视频根本没有字幕」才是
+    用户改不了的事实，提示应当落到平台上（B站 要配 Cookie、抖音基本没有
+    字幕轨道），而网络抖动、限流或轨道下载失败属于可重试的偶发问题。
+    """
 
 
 @dataclass
@@ -128,6 +158,9 @@ class DownloadResult:
     title: str
     thumbnail: Optional[str] = None
     platform: Optional[str] = None
+    # 产物里是否真的带上了字幕轨。以 ffprobe 的实际探测结果为准，而不是
+    # yt-dlp 的返回值——平台限流或需要登录态时字幕会静默失败，视频照常下完。
+    subtitle_embedded: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -180,25 +213,54 @@ def _normalize_url(url: str) -> str:
     return value
 
 
+def _cookie_opts(
+    *,
+    cookie_file: Optional[Path],
+    cookie_header: Optional[str],
+    cookie_browser: Optional[str],
+) -> dict[str, Any]:
+    """把 Cookie 的三级取值归一成 yt-dlp 选项。
+
+    优先级为「文件 → 请求头 → 浏览器 Cookie」，只取第一个可用的。
+    返回空字典表示没有配置任何 Cookie，此时 yt-dlp 走匿名请求。
+    """
+    if cookie_file and cookie_file.is_file():
+        return {"cookiefile": str(cookie_file)}
+    if cookie_header:
+        return {"http_headers": {"Cookie": cookie_header}}
+    if cookie_browser:
+        return {"cookiesfrombrowser": (cookie_browser, None, None, None)}
+    return {}
+
+
 def _platform_opts(url: str) -> dict[str, Any]:
     """平台专用选项；Cookie 为可选配置，不影响其它站点。"""
     host = (urlparse(url).hostname or '').lower()
-    if not host.endswith('douyin.com'):
-        return {}
-    opts: dict[str, Any] = {
-        'http_headers': {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
-            'Referer': 'https://www.douyin.com/',
-            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        },
-    }
-    if settings.douyin_cookie_file and settings.douyin_cookie_file.is_file():
-        opts['cookiefile'] = str(settings.douyin_cookie_file)
-    elif settings.douyin_cookie:
-        opts['http_headers']['Cookie'] = settings.douyin_cookie
-    elif settings.douyin_cookie_browser:
-        opts['cookiesfrombrowser'] = (settings.douyin_cookie_browser, None, None, None)
-    return opts
+
+    if host.endswith('douyin.com') or host.endswith('iesdouyin.com'):
+        opts: dict[str, Any] = {
+            'http_headers': {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
+                'Referer': 'https://www.douyin.com/',
+                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+            },
+        }
+        opts.update(_cookie_opts(
+            cookie_file=settings.douyin_cookie_file,
+            cookie_header=settings.douyin_cookie,
+            cookie_browser=settings.douyin_cookie_browser,
+        ))
+        return opts
+
+    if bilibili_subtitles.is_bilibili_url(url):
+        # 原始链接携带分 P 参数；webpage_url 可能已被提取器清理。
+        return _cookie_opts(
+            cookie_file=settings.bilibili_cookie_file,
+            cookie_header=settings.bilibili_cookie,
+            cookie_browser=settings.bilibili_cookie_browser,
+        )
+
+    return {}
 
 
 # --------------------------------------------------------------------------
@@ -406,8 +468,17 @@ def consolidate_formats(info: dict[str, Any]) -> list[FormatOption]:
     return options
 
 
+# 本项目字幕链路真正能处理的格式。B站 会额外返回 danmaku（弹幕 XML）轨道，
+# 它既不是字幕也无法被 extract_subtitle 处理，必须过滤掉，否则会在界面上
+# 冒充「可用字幕」，点下去必然失败。
+_SUBTITLE_FORMATS = frozenset({"vtt", "srt"})
+
+
 def consolidate_subtitles(info: dict[str, Any]) -> list[SubtitleOption]:
-    """归一化人工字幕和自动字幕的可用性信息。"""
+    """归一化人工字幕和自动字幕的可用性信息。
+
+    只保留可用格式中包含 vtt 或 srt 的轨道，据此排除弹幕等非字幕轨道。
+    """
     options: list[SubtitleOption] = []
     for source_key, is_auto in (("subtitles", False), ("automatic_captions", True)):
         tracks = info.get(source_key) or {}
@@ -424,6 +495,8 @@ def consolidate_subtitles(info: dict[str, Any]) -> list[SubtitleOption]:
                 }
             )
             if not formats:
+                continue
+            if not _SUBTITLE_FORMATS.intersection(formats):
                 continue
             names = [
                 str(entry.get("name"))
@@ -447,6 +520,13 @@ def consolidate_subtitles(info: dict[str, Any]) -> list[SubtitleOption]:
 
 _ERROR_PATTERNS: list[tuple[str, str, int]] = [
     # 顺序重要：越具体的规则越要排在前面。
+    # 限流要排在前面：取字幕（尤其是自动翻译轨道）比解析更容易触发平台限流，
+    # 实测短时间内重复请求同一视频会拿到 429。原文是英文，直接透给用户看不懂。
+    (
+        r"too many requests|rate.?limit|\b429\b|请求过于频繁",
+        "平台返回 429（请求过于频繁）：通常是短时间内重复请求触发的限流。请等待几分钟后重试，或换一条字幕轨道、换一个视频",
+        429,
+    ),
     # yt-dlp 对无法解析的视频统一说 "may be deleted or geo-restricted"，
     # 两种情况并存时不能只报其中一种，否则用户无法判断该换链接还是换网络。
     (
@@ -517,6 +597,18 @@ def probe(url: str) -> ParseResponse:
             "skip_download": True,
             "writethumbnail": False,
             "extract_flat": False,
+            # 让 yt-dlp 真正去探测字幕轨道。基类的 extract_subtitles() 只在
+            # writesubtitles 或 listsubtitles 为真时才会调用 _get_subtitles()。
+            #
+            # 这里刻意**不用** listsubtitles：它会把 simulate 置为 list_only，
+            # 并把整张字幕表打印到 stdout（实测 YouTube 单次输出近 10 万字符）。
+            # writesubtitles 在 download=False 时不会落任何文件，实测 stdout 与
+            # 产物目录均为空，是这里唯一正确的开关。
+            #
+            # 同理**不加** writeautomaticsub：实测它会让 YouTube 的自动字幕从
+            # 157 条膨胀到 940 条（大量 xx-en 机器翻译变体），既污染界面又拖慢解析。
+            # 不加它，YouTube 的自动字幕照样正常返回。
+            "writesubtitles": True,
         }
     )
 
@@ -548,6 +640,23 @@ def probe(url: str) -> ParseResponse:
     if not formats:
         raise ParseError("未能解析出可用的视频格式", status_code=422)
 
+    subtitle_options = consolidate_subtitles(info)
+    if bilibili_subtitles.is_bilibili_url(url):
+        try:
+            tracks = bilibili_subtitles.list_tracks(info.get("webpage_url") or url, info=info)
+            if tracks:
+                subtitle_options = [
+                    SubtitleOption(
+                        language=track.language,
+                        name=track.name,
+                        is_auto=track.is_auto,
+                        formats=["vtt", "srt"],
+                    )
+                    for track in tracks
+                ]
+        except bilibili_subtitles.BilibiliSubtitleError as exc:
+            logger.warning("B站公开字幕轨道获取失败，使用 yt-dlp 结果 url=%s reason=%s", url, exc)
+
     return ParseResponse(
         url=url,
         title=title,
@@ -557,7 +666,7 @@ def probe(url: str) -> ParseResponse:
         platform=info.get("extractor_key") or info.get("extractor") or "unknown",
         webpage_url=info.get("webpage_url") or url,
         formats=formats,
-        subtitles=consolidate_subtitles(info),
+        subtitles=subtitle_options,
     )
 
 
@@ -565,6 +674,27 @@ def _subtitle_languages(info: dict[str, Any], is_auto: bool) -> list[str]:
     key = "automatic_captions" if is_auto else "subtitles"
     tracks = info.get(key) or {}
     return sorted(str(language) for language in tracks if language)
+
+
+def _pick_subtitle_file(out_dir: Path) -> Optional[Path]:
+    """在字幕临时目录里挑出真正落盘的字幕文件，没有则返回 None。
+
+    刻意**不按调用方请求的格式**筛选，而是按 `_READABLE_SUBTITLE_SUFFIXES`
+    里的全部后缀筛选并取体积最大的一个：yt-dlp 的落盘后缀由字幕项自身的
+    `ext` 决定，`subtitlesformat` 只是偏好（详见该常量的注释）。B站 只提供
+    srt，请求 vtt 时实际写出的是 `.srt`——只认请求格式会把「已取到字幕」
+    误判成「平台未返回字幕正文」。
+    """
+    if not out_dir.is_dir():
+        return None
+    files = [
+        path
+        for path in out_dir.iterdir()
+        if path.is_file() and path.suffix.lower() in _READABLE_SUBTITLE_SUFFIXES
+    ]
+    if not files:
+        return None
+    return max(files, key=lambda path: path.stat().st_size)
 
 
 def extract_subtitle(
@@ -575,8 +705,40 @@ def extract_subtitle(
 ) -> SubtitleResult:
     """提取单条字幕，返回 VTT 或 SRT 正文，不下载视频。"""
     url = _normalize_url(url)
+    if bilibili_subtitles.is_bilibili_url(url):
+        try:
+            tracks = bilibili_subtitles.list_tracks(url)
+        except bilibili_subtitles.BilibiliSubtitleError as exc:
+            logger.warning("B站公开字幕提取失败，尝试 yt-dlp 回退 url=%s reason=%s", url, exc)
+            tracks = []
+        if tracks:
+            candidates = [track for track in tracks if track.is_auto == is_auto]
+            if language:
+                candidates = [track for track in candidates if track.language == language]
+            if candidates:
+                # 未指定语言时中文优先，同语言人工/AI 的选择由 is_auto 决定。
+                candidates.sort(key=lambda track: (not track.language.lower().removeprefix("ai-").startswith("zh"), track.language))
+                track = candidates[0]
+                try:
+                    subtitle = bilibili_subtitles.fetch_subtitle(track, url)
+                except bilibili_subtitles.BilibiliSubtitleError as exc:
+                    raise SubtitleError(str(exc), status_code=502) from exc
+                return SubtitleResult(
+                    title=track.title,
+                    language=track.language,
+                    is_auto=track.is_auto,
+                    format=output_format,
+                    content=bilibili_subtitles.format_cues(subtitle.cues, output_format),
+                )
+
+    opts = _base_opts(url)
+    # yt-dlp 基类只有开启字幕开关才会调用提取器的字幕探测逻辑；
+    # 这里要与 probe() 一致，否则解析页面有轨道、取正文却报告没有。
+    opts["writesubtitles"] = True
+    if is_auto:
+        opts["writeautomaticsub"] = True
     try:
-        with YoutubeDL(_base_opts(url)) as ydl:
+        with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except (DownloadError, ExtractorError) as exc:
         message, status = _humanize_error(str(exc))
@@ -597,7 +759,9 @@ def extract_subtitle(
     selected_language = language or (languages[0] if languages else None)
     if not selected_language or selected_language not in languages:
         kind = "自动生成" if is_auto else "人工"
-        raise SubtitleError(f"该视频没有可用的{kind}字幕{f'（{language}）' if language else ''}")
+        # 用 NoSubtitleError 而不是普通 SubtitleError：这类失败是「平台上确实没有」，
+        # 提示文案要落到平台层面（登录态、平台不提供字幕），而不是让用户重试。
+        raise NoSubtitleError(f"该视频没有可用的{kind}字幕{f'（{language}）' if language else ''}")
 
     with tempfile.TemporaryDirectory(prefix="vidgrab-subtitle-") as temp_dir:
         out_dir = Path(temp_dir)
@@ -624,13 +788,17 @@ def extract_subtitle(
             logger.exception("下载字幕失败 url=%s language=%s", url, selected_language)
             raise SubtitleError(f"字幕下载失败：{exc}", status_code=500) from exc
 
-        files = [path for path in out_dir.iterdir() if path.is_file() and path.suffix.lower() == f".{output_format}"]
-        if not files:
+        # 落盘后缀由字幕项自身的 ext 决定，所以这里按实际后缀挑选而不是按
+        # 调用方请求的格式（说明见 _pick_subtitle_file）。
+        target = _pick_subtitle_file(out_dir)
+        if target is None:
             raise SubtitleError("平台未返回字幕正文，请稍后重试")
         try:
-            content = max(files, key=lambda path: path.stat().st_size).read_text(encoding="utf-8-sig")
+            content = target.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError) as exc:
             raise SubtitleError(f"读取字幕正文失败：{exc}", status_code=500) from exc
+        # 返回实际落盘的格式，而不是请求的格式：调用方据此决定展示与后续处理
+        actual_format = target.suffix.lstrip(".").lower()
 
     if not content.strip():
         raise SubtitleError("字幕正文为空，请尝试其它语言")
@@ -638,9 +806,35 @@ def extract_subtitle(
         title=info.get("title") or "未命名视频",
         language=selected_language,
         is_auto=is_auto,
-        format=output_format,
+        format=actual_format,
         content=content,
     )
+
+
+def extract_best_subtitle(
+    url: str,
+    language: Optional[str] = None,
+    is_auto: bool = False,
+    output_format: str = "vtt",
+) -> SubtitleResult:
+    """按「指定类型优先、另一类型兜底」的顺序取字幕。
+
+    很多视频只有自动字幕而没有人工字幕（反之亦然）。用户没有指定语言时，
+    严格只试一种类型会白白错过另一边的可用字幕，因此这里做一次降级重试：
+    第一次失败且用户未指定语言时，自动换另一种字幕类型再试一次。
+    最多两次网络请求，且只在第一次确实失败时才产生第二次。
+    """
+    try:
+        return extract_subtitle(url, language, is_auto, output_format)
+    except SubtitleError as first_error:
+        # 用户点名了具体语言就不要自作主张换轨道，否则可能拿到他不要的语言
+        if language:
+            raise
+        try:
+            return extract_subtitle(url, None, not is_auto, output_format)
+        except SubtitleError:
+            # 两种类型都没有，抛出第一次的错误：它的措辞更贴近用户的选择
+            raise first_error from None
 
 
 # --------------------------------------------------------------------------
@@ -686,8 +880,126 @@ def _resolve_format_string(format_id: Optional[str]) -> dict[str, Any]:
     return {"format": f"{format_id}+bestaudio/{format_id}/best", "merge_output_format": "mp4"}
 
 
+def subtitle_embed_supported(format_id: Optional[str]) -> bool:
+    """这个档位是否能内嵌字幕。
+
+    纯音频档位不能带字幕轨：yt-dlp 的 `FFmpegEmbedSubtitle` 只接受
+    mp4/mov/m4a/webm/mkv/mka（见 `yt_dlp/postprocessor/ffmpeg.py` 的
+    `SUPPORTED_EXTS`），而把字幕塞进只有声音的文件没有产品意义。
+    抖音直链拿到的已是平台封装好的 MP4，也不做二次封装。
+    """
+    if not format_id:
+        return True
+    if format_id in (FORMAT_AUDIO_MP3, FORMAT_AUDIO_M4A):
+        return False
+    if format_id.startswith(DOUYIN_DIRECT_PREFIX):
+        return False
+    return True
+
+
+def _subtitle_opts(language: str, is_auto: bool) -> dict[str, Any]:
+    """组装「把平台字幕内嵌进视频」的 yt-dlp 选项。
+
+    只请求用户选中的那一条轨道。`probe()` 里记录过实测：放开
+    `writeautomaticsub` 会让 YouTube 的自动字幕从 157 条膨胀到 940 条
+    （大量 xx-en 机器翻译变体）；下载时同样只认 `subtitleslangs` 里这一条，
+    避免 yt-dlp 额外打几十次请求。
+
+    注意这里**没有** `embedsubtitles` 开关，它必须由调用方显式注册后处理器，
+    原因见 `download()` 里的注释。
+    """
+    return {
+        "writesubtitles": not is_auto,
+        "writeautomaticsub": is_auto,
+        "subtitleslangs": [language],
+        "subtitlesformat": _EMBED_SUBTITLE_FORMAT,
+    }
+
+
+def _embed_external_subtitle(filepath: Path, content: str, language: str) -> bool:
+    """将 B站公开接口拿到的字幕内嵌进成品，不在下载目录保留外挂文件。"""
+    ext = filepath.suffix.lower()
+    if ext not in (".mp4", ".mov", ".mkv", ".webm"):
+        logger.warning("视频容器不支持 B站字幕内嵌 file=%s", filepath.name)
+        return False
+    try:
+        tools = resolve_ffmpeg()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("B站字幕内嵌失败：ffmpeg 不可用 reason=%s", exc)
+        return False
+    if not tools.ffmpeg:
+        return False
+
+    subtitle_file = filepath.with_name(filepath.stem + ".embed-subtitle.vtt")
+    output = filepath.with_name(filepath.stem + ".embed-tmp" + ext)
+    codec = "mov_text" if ext in (".mp4", ".mov") else ("webvtt" if ext == ".webm" else "srt")
+    try:
+        subtitle_file.write_text(content, encoding="utf-8")
+        result = subprocess.run(
+            [tools.ffmpeg, "-y", "-v", "error", "-i", str(filepath), "-i", str(subtitle_file),
+             "-map", "0", "-map", "1:0", "-c", "copy", "-c:s", codec,
+             "-metadata:s:s:0", f"language={language.removeprefix('ai-')}", str(output)],
+            capture_output=True, text=True, timeout=180,
+        )
+        if result.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
+            logger.warning("B站字幕内嵌失败 file=%s stderr=%s", filepath.name, (result.stderr or "")[:400])
+            return False
+        if not _probe_embedded_subtitle(output):
+            logger.warning("B站字幕内嵌后未检测到字幕流 file=%s", filepath.name)
+            return False
+        os.replace(output, filepath)
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("B站字幕内嵌失败 file=%s reason=%s", filepath.name, exc)
+        return False
+    finally:
+        subtitle_file.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+
+
+def _probe_embedded_subtitle(filepath: Path) -> bool:
+    """用 ffprobe 确认产物里真的有字幕流。
+
+    不信任 yt-dlp 的返回值：字幕下载失败（平台限流、需要登录态、轨道已下架）
+    在 yt-dlp 里通常只是一条 warning，视频本身仍然下载成功。界面要如实显示
+    「已内嵌字幕」，因此以产物里的实际字幕流为准。
+    """
+    try:
+        info = resolve_ffmpeg()
+    except Exception:  # noqa: BLE001 - 探测失败不应影响已经完成的下载
+        logger.warning("探测内嵌字幕失败：ffprobe 不可用")
+        return False
+    if not info.ffprobe:
+        return False
+
+    try:
+        result = subprocess.run(
+            [
+                info.ffprobe,
+                "-v", "error",
+                "-select_streams", "s",
+                "-show_entries", "stream=index",
+                "-print_format", "json",
+                str(filepath),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("探测内嵌字幕失败 file=%s reason=%s", filepath.name, exc)
+        return False
+
+    if result.returncode != 0:
+        logger.warning("探测内嵌字幕失败 file=%s stderr=%s", filepath.name, (result.stderr or "").strip())
+        return False
+
+    # 输出形如 {"streams": [{"index": 2}]}，没有任何流时 streams 为空数组
+    return '"index"' in (result.stdout or "")
+
+
 def _collect_output_files(out_dir: Path) -> list[Path]:
-    """收集目录中已完成的产物，排除临时文件。"""
+    """收集目录中已完成的产物，排除临时文件与字幕中间产物。"""
     if not out_dir.is_dir():
         return []
     files = []
@@ -695,6 +1007,10 @@ def _collect_output_files(out_dir: Path) -> list[Path]:
         if not p.is_file():
             continue
         if p.name.endswith(_TEMP_SUFFIXES):
+            continue
+        # 字幕文件不是「正片」：调用方用「体积最大的文件」定位产物，
+        # 把 .vtt/.srt 排除掉，免得它们参与比较。
+        if p.name.endswith(_SUBTITLE_SUFFIXES):
             continue
         files.append(p)
     return files
@@ -835,6 +1151,8 @@ def download(
     cancel_event: threading.Event,
     on_progress: Callable[[ProgressInfo], None],
     title_hint: Optional[str] = None,
+    subtitle_language: Optional[str] = None,
+    subtitle_is_auto: bool = False,
 ) -> DownloadResult:
     """执行下载。**必须在独立线程中调用**，会阻塞直到完成。
 
@@ -846,6 +1164,9 @@ def download(
         cancel_event: 取消信号，置位后会在下次进度回调时中断下载。
         on_progress: 进度回调，在下载线程中被调用，实现需线程安全。
         title_hint: 解析阶段已知的标题，直链下载时用于命名产物。
+        subtitle_language: 要内嵌的字幕语言码，为空表示不内嵌字幕。
+        subtitle_is_auto: 该轨道是否为平台自动生成（决定用 writesubtitles
+            还是 writeautomaticsub）。
 
     Raises:
         DownloadCancelled: 用户主动取消。
@@ -943,14 +1264,49 @@ def download(
                 )
             )
 
+    # B站 的 dm/view 可在匿名状态下提供 CC／AI 字幕，而 yt-dlp 所用的
+    # player/wbi/v2 可能返回空表。优先使用专用来源；确实不可用时继续走
+    # yt-dlp 原有后处理器（例如配置 Cookie 的视频）。
+    embed_subtitle = bool(subtitle_language) and subtitle_embed_supported(format_id)
+    direct_subtitle: Optional[str] = None
+    if embed_subtitle and bilibili_subtitles.is_bilibili_url(url):
+        try:
+            tracks = bilibili_subtitles.list_tracks(url)
+            selected = next((track for track in tracks
+                             if track.language == subtitle_language and track.is_auto == subtitle_is_auto), None)
+            if selected:
+                direct_subtitle = bilibili_subtitles.format_cues(
+                    bilibili_subtitles.fetch_subtitle(selected, url).cues, "vtt"
+                )
+        except bilibili_subtitles.BilibiliSubtitleError as exc:
+            logger.warning("B站公开字幕获取失败，尝试 yt-dlp 下载回退 reason=%s", exc)
+
     opts = _base_opts(url)
     opts.update(_filename_opts(out_dir))
     opts.update(_resolve_format_string(format_id))
     opts["progress_hooks"] = [_hook]
     opts["postprocessor_hooks"] = [_pp_hook]
 
+    # 字幕内嵌：只在用户指定了轨道、且这个档位装得下字幕轨时才加。
+    # 纯音频档位与抖音直链会在这里被挡掉（见 subtitle_embed_supported）。
+    if embed_subtitle and direct_subtitle is None:
+        opts.update(_subtitle_opts(subtitle_language or "", subtitle_is_auto))
+        # FFmpegEmbedSubtitle 必须显式注册。`embedsubtitles` 这个开关只在
+        # yt-dlp 的命令行参数层被翻译成后处理器（yt_dlp/__init__.py 的
+        # get_postprocessors()），以库方式调用 YoutubeDL 时它不会被读取，
+        # 表现是字幕下载到了磁盘却始终没有嵌进视频（已实测确认）。
+        # already_have_subtitle=False 表示嵌入完成后删除外挂字幕文件，
+        # 与本产品「只内嵌、不额外产生字幕文件」的语义一致。
+        opts.setdefault("postprocessors", []).append(
+            {"key": "FFmpegEmbedSubtitle", "already_have_subtitle": False}
+        )
+
     logger.info(
-        "开始下载 url=%s format=%s out=%s", url, format_id or FORMAT_BEST, out_dir
+        "开始下载 url=%s format=%s out=%s subtitle=%s",
+        url,
+        format_id or FORMAT_BEST,
+        out_dir,
+        f"{subtitle_language}{'(auto)' if subtitle_is_auto else ''}" if embed_subtitle else "无",
     )
 
     try:
@@ -1004,7 +1360,28 @@ def download(
     if filesize == 0:
         raise DownloadFailed("输出文件为空，可能下载过程中断")
 
-    logger.info("下载完成 file=%s size=%d", filepath.name, filesize)
+    # 字幕是「尽力而为」：平台限流、需要登录态或轨道已下架时，yt-dlp 只在
+    # 日志里留一条 warning，视频本身照样下完。因此这里不抛错，只如实记录
+    # 产物里到底有没有字幕轨，交给界面展示。
+    subtitle_embedded = False
+    if embed_subtitle:
+        if direct_subtitle is not None:
+            _embed_external_subtitle(filepath, direct_subtitle, subtitle_language or "")
+        subtitle_embedded = _probe_embedded_subtitle(filepath)
+        if not subtitle_embedded:
+            logger.warning(
+                "字幕未能内嵌 file=%s language=%s auto=%s",
+                filepath.name,
+                subtitle_language,
+                subtitle_is_auto,
+            )
+
+    logger.info(
+        "下载完成 file=%s size=%d subtitle_embedded=%s",
+        filepath.name,
+        filesize,
+        subtitle_embedded,
+    )
 
     return DownloadResult(
         filepath=str(filepath),
@@ -1012,6 +1389,7 @@ def download(
         title=info.get("title") or "未命名视频",
         thumbnail=info.get("thumbnail"),
         platform=info.get("extractor_key") or info.get("extractor"),
+        subtitle_embedded=subtitle_embedded,
     )
 
 
@@ -1034,13 +1412,19 @@ def cleanup_partial_files(out_dir: Path) -> None:
             continue
         if p.name == "job.json" or p.name.startswith("job.json."):
             continue
+        # 总结结果也属于要保留的产物，不是下载中间文件
+        if p.name == "summary.json" or p.name.startswith("summary.json."):
+            continue
 
         name = p.name
         is_temp = name.endswith(_TEMP_SUFFIXES)
         # 中间流文件：形如 "标题 [BV1xx].f30016.mp4"
         is_stream_fragment = _STREAM_FRAGMENT_RE.search(name) is not None
+        # 字幕只是内嵌前的中间产物：正常完成时 yt-dlp 会自己删掉
+        # （见 _subtitle_opts 里的 no-keep-subs），取消或失败时就会残留。
+        is_subtitle_file = name.endswith(_SUBTITLE_SUFFIXES)
 
-        if not (is_temp or is_stream_fragment):
+        if not (is_temp or is_stream_fragment or is_subtitle_file):
             continue
 
         try:

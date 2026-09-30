@@ -10,7 +10,8 @@
  */
 
 import { useState } from 'react'
-import { CheckCircle2, Copy, Download, ExternalLink, Loader2, Trash2, X, XCircle } from 'lucide-react'
+import { Captions, CheckCircle2, Copy, Download, ExternalLink, Loader2, Sparkles, Trash2, X, XCircle } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -20,6 +21,7 @@ import { cancelJob, deleteJob, fileUrl } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { formatBytes, formatEta, formatRelativeTime, formatSpeed } from '@/lib/format'
 import { canPickSaveLocation, downloadViaAnchor, pickSaveLocation, safeFileName, saveUrlToHandle } from '@/lib/saveFile'
+import { isAiSubtitle, languageLabel } from '@/lib/subtitle'
 import type { JobDetail } from '@/lib/types'
 import { STATUS_LABELS, STATUS_STYLES, isCancellable } from '@/lib/useJobStream'
 
@@ -34,12 +36,16 @@ interface JobCardProps {
 
 export function JobCard({ job, onChanged, compact = false, className }: JobCardProps) {
   const toast = useToast()
+  const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [savedBytes, setSavedBytes] = useState<number | null>(null)
 
   const cancellable = isCancellable(job.status)
   const finished = job.status === 'finished'
+  // 总结任务的产物是磁盘上的 summary.json，没有可直接下载的媒体文件，
+  // 因此操作入口是结果页 `/summary/:id`，而不是「下载并选择保存位置」那一套。
+  const isSummary = job.kind === 'summary'
 
   const handleCancel = async () => {
     setBusy(true)
@@ -146,7 +152,7 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
               compact ? 'h-14 w-24' : 'aspect-video w-full sm:w-40',
             )}
           >
-            <Download className="size-5" />
+            {isSummary ? <Sparkles className="size-5" /> : <Download className="size-5" />}
           </div>
         )}
 
@@ -160,6 +166,7 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
               {STATUS_LABELS[job.status]}
             </Badge>
 
+            {isSummary && <Badge tone="brand">AI 总结</Badge>}
             {job.format_label && <Badge tone="neutral">{job.format_label}</Badge>}
             {job.platform && <Badge tone="neutral">{job.platform}</Badge>}
           </div>
@@ -189,35 +196,44 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
             <div className="mt-3">
               <ProgressBar value={job.progress} />
 
-              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary">
-                <span className="font-medium text-primary">
-                  {job.progress === null ? '进度未知' : `${job.progress.toFixed(1)}%`}
-                </span>
-
-                {job.total_bytes ? (
-                  <span>
-                    {formatBytes(job.downloaded_bytes)} / {formatBytes(job.total_bytes)}
-                  </span>
-                ) : (
-                  <span>已下载 {formatBytes(job.downloaded_bytes)}</span>
-                )}
-
-                {job.speed ? <span>{formatSpeed(job.speed)}</span> : null}
-                {job.eta !== null && job.eta !== undefined ? (
-                  <span>剩余 {formatEta(job.eta)}</span>
-                ) : null}
-
-                {job.total_bytes === null && (
-                  <span className="text-muted">总量未知，按已下载体积显示</span>
-                )}
-              </div>
-
-              {/* 阶段说明：合并音视频时分路下载，进度会从 0 重新开始 */}
-              {job.phase && (
-                <p className="mt-2 text-xs text-brand-light">
-                  {job.phase}
-                  {job.stream_index > 1 && ` · 第 ${job.stream_index} 路流`}
+              {isSummary ? (
+                <p className="mt-2 text-xs text-secondary">
+                  {job.stage ?? STATUS_LABELS[job.status]}
+                  <span className="ml-1.5 text-muted">生成耗时取决于字幕长度，长视频可能需要一两分钟</span>
                 </p>
+              ) : (
+                <>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary">
+                    <span className="font-medium text-primary">
+                      {job.progress === null ? '进度未知' : `${job.progress.toFixed(1)}%`}
+                    </span>
+
+                    {job.total_bytes ? (
+                      <span>
+                        {formatBytes(job.downloaded_bytes)} / {formatBytes(job.total_bytes)}
+                      </span>
+                    ) : (
+                      <span>已下载 {formatBytes(job.downloaded_bytes)}</span>
+                    )}
+
+                    {job.speed ? <span>{formatSpeed(job.speed)}</span> : null}
+                    {job.eta !== null && job.eta !== undefined ? (
+                      <span>剩余 {formatEta(job.eta)}</span>
+                    ) : null}
+
+                    {job.total_bytes === null && (
+                      <span className="text-muted">总量未知，按已下载体积显示</span>
+                    )}
+                  </div>
+
+                  {/* 阶段说明：合并音视频时分路下载，进度会从 0 重新开始 */}
+                  {job.phase && (
+                    <p className="mt-2 text-xs text-brand-light">
+                      {job.phase}
+                      {job.stream_index > 1 && ` · 第 ${job.stream_index} 路流`}
+                    </p>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -226,9 +242,31 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary">
               <span className="flex items-center gap-1.5 text-accent">
                 <CheckCircle2 className="size-3.5" />
-                文件已就绪
+                {isSummary ? '总结已生成' : '文件已就绪'}
               </span>
               {job.filesize ? <span>{formatBytes(job.filesize)}</span> : null}
+              {/* 字幕是否真的写进了视频，以服务端 ffprobe 的探测结果为准。
+                  平台限流或需要登录态时字幕会静默失败，此时必须如实说明，
+                  不能让用户以为下载的视频带字幕。 */}
+              {!isSummary && job.subtitle_language && (
+                job.subtitle_embedded ? (
+                  <span className="flex items-center gap-1.5 text-brand">
+                    <Captions className="size-3.5" />
+                    已内嵌{languageLabel({ language: job.subtitle_language })}
+                    {isAiSubtitle(job.subtitle_language)
+                      ? '（AI）'
+                      : job.subtitle_is_auto
+                        ? '（自动）'
+                        : ''}
+                    字幕
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1.5 text-warning">
+                    <Captions className="size-3.5" />
+                    未取到字幕，视频不含字幕轨
+                  </span>
+                )
+              )}
             </div>
           )}
 
@@ -241,7 +279,17 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
 
           {/* 操作区 */}
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            {finished && (
+            {finished && isSummary && (
+              <Button
+                size="sm"
+                icon={<Sparkles className="size-3.5" />}
+                onClick={() => navigate(`/summary/${job.id}`)}
+              >
+                查看总结
+              </Button>
+            )}
+
+            {finished && !isSummary && (
               <>
                 <Button
                   size="sm"
@@ -305,6 +353,8 @@ function statusTone(status: JobDetail['status']): 'brand' | 'accent' | 'danger' 
   switch (status) {
     case 'downloading':
     case 'postprocessing':
+    case 'fetching_subtitle':
+    case 'summarizing':
       return 'brand'
     case 'finished':
       return 'accent'

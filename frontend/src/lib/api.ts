@@ -13,8 +13,14 @@ import type {
   JobCreateRequest,
   JobCreateResponse,
   JobDetail,
+  JobSubtitle,
+  MindmapResult,
   ParseResponse,
+  QAMessage,
+  QAStreamFrame,
   SubtitleResponse,
+  SummaryCreateRequest,
+  SummaryResult,
 } from './types'
 
 /** 与后端约定的 API 前缀。开发期由 Vite 代理转发，生产期由 FastAPI 同源托管。 */
@@ -127,6 +133,184 @@ export function createJob(payload: JobCreateRequest): Promise<JobCreateResponse>
     method: 'POST',
     body: JSON.stringify(payload),
   })
+}
+
+/**
+ * 创建 AI 总结任务。
+ *
+ * 返回体与下载任务一致，落到同一个任务中心里，用 kind 区分。
+ */
+export function createSummary(payload: SummaryCreateRequest): Promise<JobCreateResponse> {
+  return request<JobCreateResponse>('/summaries', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+/** 读取总结结果。任务未完成或失败时后端返回 409，错误信息可直接展示。 */
+export function getSummary(jobId: string, signal?: AbortSignal): Promise<SummaryResult> {
+  return request<SummaryResult>(`/jobs/${jobId}/summary`, { signal })
+}
+
+/** 读取总结任务的完整字幕；字幕尚未落盘时由调用方结合任务状态重试。 */
+export function getJobSubtitle(jobId: string, signal?: AbortSignal): Promise<JobSubtitle> {
+  return request<JobSubtitle>(`/jobs/${jobId}/subtitle`, { signal })
+}
+
+/** 总结结果的 Markdown 导出地址。 */
+export function summaryMarkdownUrl(jobId: string): string {
+  return `${API_BASE}/jobs/${jobId}/summary/markdown`
+}
+
+/** 用一个新任务重跑失败的总结，返回新任务 ID。 */
+export function retrySummary(jobId: string): Promise<ActionResponse> {
+  return request<ActionResponse>(`/jobs/${jobId}/summary/retry`, { method: 'POST' })
+}
+
+// --------------------------------------------------------------------------
+// AI 问答
+// --------------------------------------------------------------------------
+
+/** 提问时的流式回调。四个回调互斥，`onDone` 与 `onStopped` 只会有一个被调用。 */
+export interface AskHandlers {
+  onDelta?: (text: string) => void
+  onDone?: (answer: string) => void
+  onStopped?: () => void
+  signal?: AbortSignal
+}
+
+/**
+ * 围绕视频字幕提问，逐字返回回答。
+ *
+ * 为什么不用 `EventSource`：需要把多轮历史作为请求体 POST 过去，
+ * 而 `EventSource` 只支持 GET。因此这里用 `fetch` 读 `ReadableStream`，
+ * 手动按空行分帧解析 SSE——格式与后端 `_sse()` 输出的完全一致。
+ *
+ * 主动中止（用户点「停止」）会抛 `AbortError`，调用方需要区分它与真正的失败：
+ * 中止不是错误，不该弹报错提示。
+ */
+export async function askQuestion(
+  jobId: string,
+  payload: { question: string; history: QAMessage[] },
+  handlers: AskHandlers = {},
+): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}/jobs/${jobId}/qa`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: handlers.signal,
+    })
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw error
+    }
+    throw new ApiError('无法连接到服务，请确认后端已启动（scripts/dev.ps1）', 0)
+  }
+
+  if (!response.ok) {
+    let detail: unknown = null
+    try {
+      detail = await response.json()
+    } catch {
+      // 响应体不是 JSON，走状态码兜底文案
+    }
+    throw new ApiError(extractErrorMessage(detail, response.status), response.status)
+  }
+
+  if (!response.body) {
+    throw new ApiError('当前浏览器不支持流式读取回答，请更换浏览器后重试', 0)
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  const handleFrame = (frame: string) => {
+    for (const line of frame.split('\n')) {
+      if (!line.startsWith('data:')) continue
+      let parsed: QAStreamFrame
+      try {
+        parsed = JSON.parse(line.slice(5).trim()) as QAStreamFrame
+      } catch {
+        continue
+      }
+      // 心跳或空帧，忽略
+      if (parsed.error) {
+        throw new ApiError(parsed.error, 0)
+      }
+      if (typeof parsed.delta === 'string' && parsed.delta) {
+        handlers.onDelta?.(parsed.delta)
+      }
+      if (parsed.done) {
+        handlers.onDone?.(parsed.answer ?? '')
+      }
+      if (parsed.stopped) {
+        handlers.onStopped?.()
+      }
+    }
+  }
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+
+      buffer += decoder.decode(value, { stream: true })
+
+      // SSE 以空行分帧；跨 chunk 的半帧留在 buffer 里等下一次拼接
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary !== -1) {
+        const frame = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        handleFrame(frame)
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+    if (buffer.trim()) {
+      handleFrame(buffer)
+    }
+  } finally {
+    // 提前退出（出错或中止）时主动释放连接，避免后端线程继续写没人读的流
+    reader.cancel().catch(() => undefined)
+  }
+}
+
+/** 读取已保存的问答记录，按时间正序。 */
+export function getConversation(jobId: string, signal?: AbortSignal): Promise<QAMessage[]> {
+  return request<QAMessage[]>(`/jobs/${jobId}/qa`, { signal })
+}
+
+/** 清空该任务的问答记录。 */
+export function clearConversation(jobId: string): Promise<ActionResponse> {
+  return request<ActionResponse>(`/jobs/${jobId}/qa`, { method: 'DELETE' })
+}
+
+// --------------------------------------------------------------------------
+// 思维导图
+// --------------------------------------------------------------------------
+
+/** 读取已生成的导图；尚未生成时后端返回 404，这里归一成 null。 */
+export async function getMindmap(jobId: string, signal?: AbortSignal): Promise<MindmapResult | null> {
+  try {
+    return await request<MindmapResult>(`/jobs/${jobId}/mindmap`, { signal })
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      return null
+    }
+    throw error
+  }
+}
+
+/** 触发生成导图。幂等：已生成过时后端直接返回缓存。 */
+export function createMindmap(jobId: string): Promise<MindmapResult> {
+  return request<MindmapResult>(`/jobs/${jobId}/mindmap`, { method: 'POST' })
+}
+
+/** 判断一个异常是否来自主动中止。中止不是错误，界面不该弹报错。 */
+export function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
 }
 
 /** 任务列表，按创建时间倒序。 */

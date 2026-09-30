@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field, field_validator
 class JobStatus(str, Enum):
     """任务状态机。
 
-    queued -> downloading -> postprocessing -> finished
+    下载任务：queued -> downloading -> postprocessing -> finished
+    总结任务：queued -> fetching_subtitle -> summarizing -> finished
     任意进行中状态都可能转到 error 或 cancelled
     """
 
@@ -22,6 +23,17 @@ class JobStatus(str, Enum):
     FINISHED = "finished"
     ERROR = "error"
     CANCELLED = "cancelled"
+    # 总结任务专用：正在取字幕
+    FETCHING_SUBTITLE = "fetching_subtitle"
+    # 总结任务专用：正在调用模型
+    SUMMARIZING = "summarizing"
+
+
+class JobKind(str, Enum):
+    """任务类型。下载与总结共用同一套任务引擎，靠这个字段区分调度分支。"""
+
+    DOWNLOAD = "download"
+    SUMMARY = "summary"
 
 
 class JobMode(str, Enum):
@@ -36,6 +48,20 @@ class JobMode(str, Enum):
 class FormatKind(str, Enum):
     VIDEO = "video"
     AUDIO = "audio"
+
+
+def clean_language(value: Optional[str]) -> Optional[str]:
+    """校验并清理字幕语言代码。
+
+    解析、字幕提取、AI 总结三处共用同一套规则：语言代码会直接拼进 yt-dlp 的
+    参数，必须限制字符集，不能把任意字符串透传下去。
+    """
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 50 or any(ch in cleaned for ch in " /\\\"'<>[]"):
+        raise ValueError("字幕语言代码不正确")
+    return cleaned
 
 
 # --------------------------------------------------------------------------
@@ -119,12 +145,7 @@ class SubtitleRequest(BaseModel):
     @field_validator("language")
     @classmethod
     def validate_language(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return None
-        value = v.strip()
-        if not value or len(value) > 50 or any(ch in value for ch in " /\\\\\"'<>[]"):
-            raise ValueError("字幕语言代码不正确")
-        return value
+        return clean_language(v)
 
     @field_validator("format")
     @classmethod
@@ -145,6 +166,188 @@ class SubtitleResponse(BaseModel):
 
 
 # --------------------------------------------------------------------------
+# AI 视频总结
+# --------------------------------------------------------------------------
+
+
+class SummaryRequest(BaseModel):
+    """创建总结任务的请求。
+
+    title/thumbnail/platform/duration/uploader 等元数据来自解析结果，带上它们
+    可以让后台线程直接开始取字幕，不必再解析一次平台。
+    """
+
+    url: str = Field(..., description="视频链接")
+    language: Optional[str] = Field(default=None, description="字幕语言，为空时按优先级自动选择")
+    is_auto: bool = Field(default=False, description="是否使用自动生成字幕")
+    title: Optional[str] = None
+    thumbnail: Optional[str] = None
+    platform: Optional[str] = None
+    duration: Optional[int] = None
+    uploader: Optional[str] = None
+    webpage_url: Optional[str] = None
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("请输入视频链接")
+        if len(v) > 2048:
+            raise ValueError("链接过长，请确认粘贴的内容是否正确")
+        if not v.lower().startswith(("http://", "https://")):
+            raise ValueError("请输入以 http:// 或 https:// 开头的链接")
+        return v
+
+    @field_validator("language")
+    @classmethod
+    def validate_language(cls, v: Optional[str]) -> Optional[str]:
+        return clean_language(v)
+
+
+class SummaryChapter(BaseModel):
+    """总结里的一章。
+
+    时间是本地依据字幕时间表算出来的，不是模型给的——模型只负责挑选「从第几段
+    开始新一章」，因此这里的时间一定落在视频真实时长内。
+    """
+
+    title: str
+    start: float = Field(..., description="章节起始秒数")
+    end: float = Field(..., description="章节结束秒数")
+    points: list[str] = Field(default_factory=list, description="该章要点")
+
+
+class SummarySegment(BaseModel):
+    """字幕对照用的语义段。"""
+
+    start: float
+    end: float
+    text: str
+
+
+class SubtitleDocument(BaseModel):
+    """总结尚未完成时即可读取的完整字幕，不受模型输入字符上限影响。"""
+
+    segments: list[SummarySegment] = Field(default_factory=list)
+    language: str = ""
+    is_auto: bool = False
+
+
+class SummaryResult(BaseModel):
+    """一次总结的完整产物。"""
+
+    tldr: str = Field(default="", description="一句话结论")
+    overview: str = Field(default="", description="结构化摘要正文")
+    tags: list[str] = Field(default_factory=list, description="主题标签")
+    chapters: list[SummaryChapter] = Field(default_factory=list)
+    segments: list[SummarySegment] = Field(default_factory=list, description="字幕对照")
+    subtitle_language: str = ""
+    subtitle_is_auto: bool = False
+    model: str = ""
+    # 字幕超出预算被截断时为真。界面必须如实提示，不能让用户以为总结覆盖了全片。
+    truncated: bool = False
+    # 结构化解析失败时的原始模型输出，用于兜底展示与排查
+    raw_output: Optional[str] = None
+
+
+# --------------------------------------------------------------------------
+# AI 问答
+# --------------------------------------------------------------------------
+
+# 单条提问的字数上限。问答走同步流式接口，超长问题除了刷额度没有别的作用。
+QA_MAX_QUESTION_CHARS = 500
+# 单条历史消息的字数上限（助手回复通常更长，因此比提问宽松）
+QA_MAX_MESSAGE_CHARS = 4000
+# 最多接受的历史消息条数。超出时保留最近的，而不是直接报错。
+QA_MAX_HISTORY = 20
+
+
+class QAMessage(BaseModel):
+    """一轮问答消息。
+
+    role 只允许 user / assistant：system 提示由服务端拼装，不接受外部传入，
+    否则使用者可以用一条 system 消息把「只依据字幕作答」的约束顶掉。
+    """
+
+    role: str = Field(..., description="user 或 assistant")
+    content: str = Field(..., description="消息正文")
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, v: str) -> str:
+        value = (v or "").strip().lower()
+        if value not in {"user", "assistant"}:
+            raise ValueError("消息角色只支持 user 或 assistant")
+        return value
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, v: str) -> str:
+        text = (v or "").strip()
+        if not text:
+            raise ValueError("消息内容不能为空")
+        if len(text) > QA_MAX_MESSAGE_CHARS:
+            raise ValueError(f"单条消息不能超过 {QA_MAX_MESSAGE_CHARS} 字")
+        return text
+
+
+class QARequest(BaseModel):
+    """一次提问。历史由前端回传，服务端不存中间态。"""
+
+    question: str = Field(..., description="用户提问")
+    history: list[QAMessage] = Field(
+        default_factory=list,
+        description="此前的对话，按时间正序。超出条数上限时只保留最近的",
+    )
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, v: str) -> str:
+        text = (v or "").strip()
+        if not text:
+            raise ValueError("请输入你的问题")
+        if len(text) > QA_MAX_QUESTION_CHARS:
+            raise ValueError(f"问题太长，请控制在 {QA_MAX_QUESTION_CHARS} 字以内")
+        return text
+
+    @field_validator("history")
+    @classmethod
+    def trim_history(cls, v: list[QAMessage]) -> list[QAMessage]:
+        # 静默保留最近的若干条：用户连续追问几十轮时，宁可能答不上最早的问题，
+        # 也不要因为携带了过多历史而超出上下文预算。
+        return v[-QA_MAX_HISTORY:]
+
+
+# --------------------------------------------------------------------------
+# 思维导图
+# --------------------------------------------------------------------------
+
+
+class MindmapNode(BaseModel):
+    """导图节点。层级由模型给出，深度与服务端都做了限制。"""
+
+    title: str
+    detail: str = Field(default="", description="一句话说明，可为空")
+    children: list["MindmapNode"] = Field(default_factory=list)
+
+
+# 自引用模型必须显式重建，否则 pydantic 在实例化子节点时会报未解析的引用
+MindmapNode.model_rebuild()
+
+
+class MindmapResult(BaseModel):
+    """一棵思维导图。按需生成并缓存到任务目录的 mindmap.json。"""
+
+    root: MindmapNode
+    model: str = ""
+    generated_at: Optional[datetime] = None
+    # 生成时的字幕语言，用于在界面上说明导图基于哪条轨道
+    subtitle_language: str = ""
+
+
+
+# --------------------------------------------------------------------------
 # 任务
 # --------------------------------------------------------------------------
 
@@ -157,6 +360,19 @@ class JobCreateRequest(BaseModel):
     thumbnail: Optional[str] = None
     platform: Optional[str] = None
     format_label: Optional[str] = None
+    # 内嵌字幕：指定要把哪一条字幕轨嵌进下载的视频里。为空表示不内嵌。
+    # 语言码会直接拼进 yt-dlp 参数，必须走 clean_language 校验。
+    subtitle_language: Optional[str] = Field(
+        default=None, description="要内嵌的字幕语言码，为空表示不内嵌字幕"
+    )
+    subtitle_is_auto: bool = Field(
+        default=False, description="该字幕轨道是否为平台自动生成"
+    )
+
+    @field_validator("subtitle_language")
+    @classmethod
+    def validate_subtitle_language(cls, v: Optional[str]) -> Optional[str]:
+        return clean_language(v)
 
     @field_validator("url")
     @classmethod
@@ -177,6 +393,8 @@ class JobDetail(BaseModel):
 
     id: str
     url: str
+    # 任务类型。下载任务与总结任务共用同一张列表，前端按此区分展示与跳转。
+    kind: JobKind = JobKind.DOWNLOAD
     title: str = "解析中…"
     thumbnail: Optional[str] = None
     platform: Optional[str] = None
@@ -204,6 +422,18 @@ class JobDetail(BaseModel):
     # 看到进度条莫名重置。见 `docs/开发文档.md` 第四部分第 14 条。
     stream_index: int = 1
     phase: Optional[str] = None
+
+    # 内嵌字幕的三元组。subtitle_language 为空表示这个任务不带字幕；
+    # subtitle_embedded 只在下载真正完成后才为真，因为平台可能没有返回
+    # 这条轨道（限流、需要登录态等），此时任务仍然成功，只是没有字幕。
+    subtitle_language: Optional[str] = None
+    subtitle_is_auto: bool = False
+    subtitle_embedded: bool = False
+
+    # 总结任务的细阶段（如「正在取字幕」）。下载任务不使用，保持 None。
+    stage: Optional[str] = None
+    # 总结生成中的原始增量，仅用于临时预览；最终结构化结果由 /summary 返回。
+    summary_preview: Optional[str] = None
 
     created_at: datetime
     updated_at: datetime

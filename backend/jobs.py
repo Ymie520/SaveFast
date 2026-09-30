@@ -18,6 +18,7 @@ import logging
 import queue
 import shutil
 import threading
+import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -28,8 +29,12 @@ from yt_dlp.utils import DownloadCancelled
 
 from . import ytdlp_service
 from .config import settings
-from .models import JobDetail, JobMode, JobStatus
-from .ytdlp_service import DownloadFailed, ProgressInfo
+from .llm_client import LLMCancelled
+from .models import JobDetail, JobKind, JobMode, JobStatus, MindmapResult, SubtitleDocument, SummaryResult, SummarySegment
+from .mindmap import MindmapInput, run_mindmap
+from .summarizer import SummaryError, SummaryInput, run_summary
+from .subtitle_parser import build_segments, parse_subtitle, truncate_segments
+from .ytdlp_service import DownloadFailed, NoSubtitleError, ProgressInfo, SubtitleError
 
 logger = logging.getLogger(__name__)
 
@@ -55,15 +60,26 @@ class Job:
         thumbnail: Optional[str] = None,
         platform: Optional[str] = None,
         format_label: Optional[str] = None,
+        subtitle_language: Optional[str] = None,
+        subtitle_is_auto: bool = False,
+        kind: JobKind = JobKind.DOWNLOAD,
+        summary_request: Optional[dict[str, Any]] = None,
     ) -> None:
         self.id = job_id
         self.url = url
+        self.kind = kind
         self.format_id = format_id
         self.mode = mode
         self.title = title or "解析中…"
         self.thumbnail = thumbnail
         self.platform = platform
         self.format_label = format_label
+        # 期望内嵌的字幕轨道（解析阶段用户选定），以及实际是否内嵌成功。
+        # 两者分开存：yt-dlp 不保证一定拿到字幕（限流、需要登录态），
+        # 界面必须能如实区分「要下但没下到」与「下到了」。
+        self.subtitle_language = subtitle_language
+        self.subtitle_is_auto = subtitle_is_auto
+        self.subtitle_embedded = False
 
         self.status = JobStatus.QUEUED
         self.progress: Optional[float] = None
@@ -77,6 +93,23 @@ class Job:
         self.error: Optional[str] = None
         self.stream_index = 1
         self.phase: Optional[str] = None
+        # 总结任务的细阶段文案（「正在取字幕」等）。下载任务保持 None。
+        self.stage: Optional[str] = None
+
+        # 总结任务的输入参数（url/language/is_auto/时长等），随 job.json 一起落盘，
+        # 这样进程重启后仍能知道该任务原本要总结什么。
+        self.summary_request: dict[str, Any] = dict(summary_request or {})
+        # 总结结果。体积较大，单独存 summary.json，不进 job.json。
+        self.summary_result: Optional[SummaryResult] = None
+        self.subtitle_document: Optional[SubtitleDocument] = None
+        self.summary_preview: Optional[str] = None
+        # 思维导图。按需生成，单独存 mindmap.json。
+        self.mindmap: Optional[MindmapResult] = None
+        # 同一任务的导图只会生成一次。多个请求同时点开导图 Tab 时，
+        # 用这把锁把并发的模型调用串起来，避免重复消耗额度。
+        self.mindmap_lock = threading.Lock()
+        # 问答会话。懒加载，存在 qa.json 里；内存里只保留一份副本。
+        self.conversation: Optional[list[dict[str, Any]]] = None
 
         self.created_at = _now()
         self.updated_at = self.created_at
@@ -85,7 +118,9 @@ class Job:
         self._deleted = threading.Event()
         self._lock = threading.RLock()
 
-        self.output_dir = Path(settings.download_dir) / job_id
+        # 下载产物与总结结果分目录，便于各自独立清理与统计
+        base = settings.summaries_dir if kind is JobKind.SUMMARY else settings.download_dir
+        self.output_dir = Path(base) / job_id
 
     # -- 状态读写 ---------------------------------------------------------
 
@@ -101,6 +136,7 @@ class Job:
             return JobDetail(
                 id=self.id,
                 url=self.url,
+                kind=self.kind,
                 title=self.title,
                 thumbnail=self.thumbnail,
                 platform=self.platform,
@@ -119,6 +155,11 @@ class Job:
                 error=self.error,
                 stream_index=self.stream_index,
                 phase=self.phase,
+                subtitle_language=self.subtitle_language,
+                subtitle_is_auto=self.subtitle_is_auto,
+                subtitle_embedded=self.subtitle_embedded,
+                stage=self.stage,
+                summary_preview=self.summary_preview,
                 created_at=self.created_at,
                 updated_at=self.updated_at,
             )
@@ -141,11 +182,24 @@ class Job:
         return candidate if candidate.is_file() else None
 
     def to_json(self) -> dict[str, Any]:
-        return self.snapshot().model_dump(mode="json")
+        payload = self.snapshot().model_dump(mode="json")
+        # 重启后重试仍要沿用同一轨道及视频元数据；此前只存 JobDetail，
+        # summary_request 丢失后会退回默认字幕，导致旧任务重试内容改变。
+        if self.kind is JobKind.SUMMARY:
+            payload["summary_request"] = self.summary_request
+        return payload
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> "Job":
         data = dict(data)
+        # 兼容旧版本落盘的 job.json：这些字段在早期版本里不存在。
+        # 下载任务永远不需要 summary_request，缺失时给空字典即可。
+        try:
+            kind = JobKind(data.get("kind", JobKind.DOWNLOAD))
+        except ValueError:
+            # 未知类型（例如从更新版本回退）按下载处理，避免整条记录加载失败
+            kind = JobKind.DOWNLOAD
+
         job = cls(
             job_id=data["id"],
             url=data["url"],
@@ -155,8 +209,16 @@ class Job:
             thumbnail=data.get("thumbnail"),
             platform=data.get("platform"),
             format_label=data.get("format_label"),
+            subtitle_language=data.get("subtitle_language"),
+            subtitle_is_auto=bool(data.get("subtitle_is_auto")),
+            kind=kind,
+            summary_request=data.get("summary_request") or {},
         )
-        job.status = JobStatus(data.get("status", JobStatus.QUEUED))
+        try:
+            job.status = JobStatus(data.get("status", JobStatus.QUEUED))
+        except ValueError:
+            # 状态值异常时按排队处理，宁可重跑也不要让历史列表整体加载失败
+            job.status = JobStatus.QUEUED
         job.progress = data.get("progress")
         job.downloaded_bytes = data.get("downloaded_bytes") or 0
         job.total_bytes = data.get("total_bytes")
@@ -168,6 +230,9 @@ class Job:
         job.error = data.get("error")
         job.stream_index = data.get("stream_index") or 1
         job.phase = data.get("phase")
+        job.stage = data.get("stage")
+        job.summary_preview = data.get("summary_preview")
+        job.subtitle_embedded = bool(data.get("subtitle_embedded"))
         for field_name in ("created_at", "updated_at"):
             raw = data.get(field_name)
             if raw:
@@ -218,11 +283,16 @@ class JobRegistry:
 
         上次运行中被中断的任务（状态仍是 downloading/queued）会被标记为
         error，因为它们对应的线程池已经不存在了。
-        """
-        base = Path(settings.download_dir)
-        if not base.is_dir():
-            return
 
+        下载产物在 downloads/，总结结果在 summaries/，两边都要扫描，
+        否则重启后任务中心会丢掉全部总结记录。
+        """
+        for base in (Path(settings.download_dir), Path(settings.summaries_dir)):
+            if not base.is_dir():
+                continue
+            self._load_dir(base)
+
+    def _load_dir(self, base: Path) -> None:
         for child in base.iterdir():
             if not child.is_dir():
                 continue
@@ -244,9 +314,11 @@ class JobRegistry:
                 job.eta = None
                 job.progress = None
                 job.phase = None
+                job.stage = None
             else:
                 # 兼容早期版本落盘的 job.json：终态任务不应残留过程文案
                 job.phase = None
+                job.stage = None
 
             with self._lock:
                 self._jobs[job.id] = job
@@ -353,6 +425,10 @@ class JobRegistry:
         thumbnail: Optional[str] = None,
         platform: Optional[str] = None,
         format_label: Optional[str] = None,
+        subtitle_language: Optional[str] = None,
+        subtitle_is_auto: bool = False,
+        kind: JobKind = JobKind.DOWNLOAD,
+        summary_request: Optional[dict[str, Any]] = None,
     ) -> Job:
         job_id = uuid.uuid4().hex[:16]
         job = Job(
@@ -364,6 +440,10 @@ class JobRegistry:
             thumbnail=thumbnail,
             platform=platform,
             format_label=format_label,
+            subtitle_language=subtitle_language,
+            subtitle_is_auto=subtitle_is_auto,
+            kind=kind,
+            summary_request=summary_request,
         )
         with self._lock:
             self._jobs[job_id] = job
@@ -383,19 +463,46 @@ class JobRegistry:
             self._futures.pop(job_id, None)
 
     def _cleanup_worker_files(self, job: Job) -> None:
-        """清理失败/取消任务的产物；已删除任务直接移除整个目录。"""
+        """清理失败/取消任务的产物；已删除任务直接移除整个目录。
+
+        总结任务没有 yt-dlp 的中间文件，结果文件由 _save_summary 原子写入，
+        因此不对它调用下载侧的清理逻辑（那会误删 summary.json）。
+        """
         if job.is_deleted():
             shutil.rmtree(job.output_dir, ignore_errors=True)
-        else:
+        elif job.kind is JobKind.DOWNLOAD:
             ytdlp_service.cleanup_partial_files(job.output_dir)
 
     def _run(self, job: Job) -> None:
-        """worker 线程主体。所有异常都必须在这里被捕获并写入任务状态。"""
+        """worker 线程主体：按任务类型分派。
+
+        取消与删除的前置判断两种任务共用，放在分派之前统一处理。
+        """
         # 已被取消的任务（提交后、执行前取消）
         if job.cancel_event.is_set() or job.is_deleted():
             self._mark_cancelled(job)
             return
 
+        if job.kind is JobKind.SUMMARY:
+            self._run_summary(job)
+        else:
+            self._run_download(job)
+
+    def _fail(self, job: Job, message: str) -> None:
+        """把任务置为失败并广播。下载与总结共用。"""
+        with job._lock:
+            job.status = JobStatus.ERROR
+            job.error = message
+            job.speed = None
+            job.eta = None
+            job.phase = None
+            job.stage = None
+            job.updated_at = _now()
+        self._persist(job)
+        self._broadcast(job)
+
+    def _run_download(self, job: Job) -> None:
+        """下载任务主体。所有异常都必须在这里被捕获并写入任务状态。"""
         with job._lock:
             job.status = JobStatus.DOWNLOADING
             job.updated_at = _now()
@@ -450,6 +557,8 @@ class JobRegistry:
                 cancel_event=job.cancel_event,
                 on_progress=on_progress,
                 title_hint=job.title,
+                subtitle_language=job.subtitle_language,
+                subtitle_is_auto=job.subtitle_is_auto,
             )
         except DownloadCancelled:
             logger.info("任务已取消 job=%s", job.id)
@@ -504,6 +613,9 @@ class JobRegistry:
             # 前端会把这条过期文案展示在已完成的任务上，造成困惑。
             job.phase = None
             job.stream_index = 1
+            # 实际是否内嵌成功（由 ffprobe 探测产物得出）。失败时任务依然成功，
+            # 只是界面要如实告诉用户「这条视频没拿到字幕」。
+            job.subtitle_embedded = result.subtitle_embedded
             # 补齐解析阶段可能缺失的元数据
             if result.title and job.title == "解析中…":
                 job.title = result.title
@@ -516,6 +628,386 @@ class JobRegistry:
         self._persist(job)
         self._broadcast(job)
 
+    # -- 总结任务 ---------------------------------------------------------
+
+    def _subtitle_path(self, job: Job) -> Path:
+        return job.output_dir / "subtitle.json"
+
+    def _save_subtitle(self, job: Job, document: SubtitleDocument) -> None:
+        """字幕一到就先落盘，AI 总结失败也不影响用户查看完整字幕。"""
+        path = self._subtitle_path(job)
+        job.output_dir.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(document.model_dump(mode="json"), ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+        with job._lock:
+            job.subtitle_document = document
+        self._broadcast(job)
+
+    def subtitle_result(self, job: Job) -> Optional[SubtitleDocument]:
+        with job._lock:
+            if job.subtitle_document is not None:
+                return job.subtitle_document
+        path = self._subtitle_path(job)
+        if not path.is_file():
+            return None
+        try:
+            document = SubtitleDocument.model_validate_json(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.exception("读取字幕结果失败 job=%s", job.id)
+            return None
+        with job._lock:
+            job.subtitle_document = document
+        return document
+
+    def _summary_path(self, job: Job) -> Path:
+        return job.output_dir / "summary.json"
+
+    def _subtitle_error_message(self, message: str, platform: Optional[str]) -> str:
+        """给字幕失败信息补上平台相关的可操作提示。
+
+        B站 的公开字幕接口优先不需要登录；只有接口返回登录限制、或平台没有公开下发轨道时，
+        才提示用户配置 Cookie，避免把「有字幕但匿名接口已返回」误报成登录问题。
+        """
+        host_platform = (platform or "").lower()
+        if "bilibili" in host_platform:
+            return (
+                f"{message}。B站 公开字幕接口未返回可用轨道；如果播放器确认有字幕，"
+                "请在 .env 中配置 BILIBILI_COOKIE（值为浏览器里的 SESSDATA）后重启后端。"
+            )
+        if "douyin" in host_platform or "抖音" in host_platform:
+            return f"{message}。抖音视频通常没有字幕轨道，而本功能不做语音转写，因此无法总结。"
+        return f"{message}。本功能需要视频自带字幕（人工或自动均可）。"
+
+    def _save_summary(self, job: Job) -> None:
+        """把总结结果单独落盘。
+
+        结果体积较大（含全文字幕对照），不适合塞进 job.json；先用临时文件写入
+        再原子替换，避免进程被杀时留下半个 JSON。
+        """
+        with job._lock:
+            result = job.summary_result
+        if result is None:
+            return
+        try:
+            job.output_dir.mkdir(parents=True, exist_ok=True)
+            path = self._summary_path(job)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(result.model_dump(mode="json"), ensure_ascii=False),
+                encoding="utf-8",
+            )
+            tmp.replace(path)
+        except OSError:
+            logger.exception("写入总结结果失败 job=%s", job.id)
+            raise
+
+    def summary_result(self, job: Job) -> Optional[SummaryResult]:
+        """读取总结结果。优先用内存副本，否则从磁盘加载。"""
+        with job._lock:
+            if job.summary_result is not None:
+                return job.summary_result
+
+        path = self._summary_path(job)
+        if not path.is_file():
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            result = SummaryResult.model_validate(payload)
+        except (OSError, ValueError):
+            logger.exception("读取总结结果失败 job=%s", job.id)
+            return None
+
+        with job._lock:
+            job.summary_result = result
+        return result
+
+    # -- 思维导图 ---------------------------------------------------------
+
+    def _mindmap_path(self, job: Job) -> Path:
+        return job.output_dir / "mindmap.json"
+
+    def mindmap_result(self, job: Job) -> Optional[MindmapResult]:
+        """读取已生成的导图。优先用内存副本，否则从磁盘加载。"""
+        with job._lock:
+            if job.mindmap is not None:
+                return job.mindmap
+
+        path = self._mindmap_path(job)
+        if not path.is_file():
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            result = MindmapResult.model_validate(payload)
+        except (OSError, ValueError):
+            logger.exception("读取思维导图失败 job=%s", job.id)
+            return None
+
+        with job._lock:
+            job.mindmap = result
+        return result
+
+    def save_mindmap(self, job: Job, result: MindmapResult) -> None:
+        """把导图写入 mindmap.json。与 summary.json 一样先写临时文件再原子替换。"""
+        with job._lock:
+            job.mindmap = result
+        try:
+            job.output_dir.mkdir(parents=True, exist_ok=True)
+            path = self._mindmap_path(job)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(result.model_dump(mode="json"), ensure_ascii=False),
+                encoding="utf-8",
+            )
+            tmp.replace(path)
+        except OSError:
+            logger.exception("写入思维导图失败 job=%s", job.id)
+
+    # -- 问答会话 ---------------------------------------------------------
+
+    def _conversation_path(self, job: Job) -> Path:
+        return job.output_dir / "qa.json"
+
+    def conversation(self, job: Job) -> list[dict[str, Any]]:
+        """读取问答会话，按时间正序。
+
+        只存 role / content / created_at：历史由前端随请求回传，
+        服务端不做上下文拼接，这里落盘的意义是「页面刷新后对话还在」。
+        """
+        with job._lock:
+            if job.conversation is not None:
+                return list(job.conversation)
+
+        path = self._conversation_path(job)
+        messages: list[dict[str, Any]] = []
+        if path.is_file():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(payload, list):
+                    messages = [item for item in payload if isinstance(item, dict)]
+            except (OSError, ValueError):
+                logger.exception("读取问答会话失败 job=%s", job.id)
+
+        with job._lock:
+            job.conversation = messages
+        return list(messages)
+
+    def append_conversation(self, job: Job, question: str, answer: str) -> None:
+        """追加一轮问答并落盘。"""
+        messages = self.conversation(job)
+        stamp = _now().isoformat()
+        messages.append({"role": "user", "content": question, "created_at": stamp})
+        messages.append({"role": "assistant", "content": answer, "created_at": stamp})
+        # 只保留最近 40 条（约 20 轮），避免文件与内存随追问无限增长
+        messages = messages[-40:]
+        with job._lock:
+            job.conversation = messages
+        self._write_conversation(job, messages)
+
+    def clear_conversation(self, job: Job) -> None:
+        """清空问答会话。"""
+        with job._lock:
+            job.conversation = []
+        self._write_conversation(job, [])
+
+    def _write_conversation(self, job: Job, messages: list[dict[str, Any]]) -> None:
+        try:
+            job.output_dir.mkdir(parents=True, exist_ok=True)
+            path = self._conversation_path(job)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(messages, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            tmp.replace(path)
+        except OSError:
+            logger.exception("写入问答会话失败 job=%s", job.id)
+
+    def _run_summary(self, job: Job) -> None:
+        """总结任务主体：取字幕 -> 分段与截断 -> 调模型 -> 落盘。
+
+        四个阶段各自把异常转成可读中文写入 job.error，不把 500 抛给前端。
+        每个阶段之间都检查取消与删除，避免用户取消后仍在后台跑完整条链路。
+
+        本功能只吃平台自带的字幕（人工或自动均可），**不做语音转写**：
+        没有字幕轨道的视频直接给出中文提示，而不是花几分钟去转写音频。
+        """
+        request = job.summary_request or {}
+        language = request.get("language")
+        is_auto = bool(request.get("is_auto"))
+
+        subtitle: Optional[ytdlp_service.SubtitleResult] = None
+
+        # --- 阶段一：取字幕 ---
+        with job._lock:
+            job.status = JobStatus.FETCHING_SUBTITLE
+            job.stage = "正在获取字幕"
+            job.progress = None
+            job.updated_at = _now()
+        self._broadcast(job)
+
+        if job.cancel_event.is_set() or job.is_deleted():
+            self._cleanup_worker_files(job)
+            self._mark_cancelled(job)
+            return
+
+        try:
+            subtitle = ytdlp_service.extract_best_subtitle(job.url, language, is_auto, "vtt")
+        except DownloadCancelled:
+            logger.info("总结任务已取消（取字幕阶段）job=%s", job.id)
+            self._cleanup_worker_files(job)
+            self._mark_cancelled(job)
+            return
+        except NoSubtitleError as exc:
+            # 平台确实没有字幕轨道：这是最常见的失败，提示要具体到平台，
+            # 否则用户会以为是自己操作错了。
+            logger.info("视频没有字幕轨道 job=%s reason=%s", job.id, exc.message)
+            self._fail(job, self._subtitle_error_message(exc.message, job.platform))
+            return
+        except SubtitleError as exc:
+            logger.info("总结任务取字幕失败 job=%s reason=%s", job.id, exc.message)
+            self._fail(job, self._subtitle_error_message(exc.message, job.platform))
+            return
+        except Exception:  # noqa: BLE001 - 兜底，防止 worker 静默死亡
+            logger.exception("取字幕时发生未预期错误 job=%s", job.id)
+            self._fail(job, "获取字幕时发生内部错误，请重试")
+            return
+
+        if job.is_deleted():
+            self._cleanup_worker_files(job)
+            return
+
+        # --- 阶段二：切分与截断 ---
+        try:
+            cues = parse_subtitle(subtitle.content)
+            segments = build_segments(cues)
+            cue_count = len(cues)
+        except Exception:  # noqa: BLE001
+            logger.exception("解析字幕失败 job=%s", job.id)
+            self._fail(job, "解析字幕内容失败，请重试")
+            return
+
+        if not segments:
+            self._fail(job, "字幕内容为空，无法生成总结")
+            return
+
+        # 先保留并落盘全文（未截断的原始时间段）。字幕 Tab 与导出
+        # 不应因为模型上下文预算较小而只剩下视频的开头部分。
+        document = SubtitleDocument(
+            segments=[SummarySegment(start=cue.start, end=cue.end, text=cue.text) for cue in cues],
+            language=subtitle.language,
+            is_auto=subtitle.is_auto,
+        )
+        try:
+            self._save_subtitle(job, document)
+        except OSError:
+            logger.exception("写入字幕结果失败 job=%s", job.id)
+            self._fail(job, "保存字幕失败，请检查磁盘空间或目录权限")
+            return
+
+        kept, truncated = truncate_segments(segments, settings.summary_max_chars)
+        logger.info(
+            "总结任务字幕就绪 job=%s 语言=%s 片段=%d 语义段=%d 送入=%d 截断=%s",
+            job.id,
+            subtitle.language,
+            cue_count,
+            len(segments),
+            len(kept),
+            truncated,
+        )
+
+        # --- 阶段三：调用模型 ---
+        with job._lock:
+            job.status = JobStatus.SUMMARIZING
+            job.stage = "正在生成总结"
+            # 该阶段无法给出真实百分比，置为不确定进度，让前端显示动画条
+            job.progress = None
+            job.updated_at = _now()
+        self._broadcast(job)
+
+        if job.cancel_event.is_set() or job.is_deleted():
+            self._cleanup_worker_files(job)
+            self._mark_cancelled(job)
+            return
+
+        last_preview_push = [0.0]
+
+        def on_summary_delta(delta: str) -> None:
+            with job._lock:
+                job.summary_preview = (job.summary_preview or "") + delta
+            now = time.monotonic()
+            if now - last_preview_push[0] >= 0.5:
+                last_preview_push[0] = now
+                self._broadcast(job)
+
+        try:
+            result = run_summary(
+                SummaryInput(
+                    segments=kept,
+                    title=job.title,
+                    duration=request.get("duration"),
+                    uploader=request.get("uploader"),
+                    platform=job.platform,
+                    truncated=truncated,
+                ),
+                # 把取消信号透进流式循环，用户取消后立即停止生成，
+                # 而不是等整段输出完再丢弃结果（那样既慢又白花额度）
+                should_cancel=job.cancel_event.is_set,
+                on_delta=on_summary_delta,
+            )
+        except LLMCancelled:
+            logger.info("总结任务已取消（生成阶段）job=%s", job.id)
+            self._cleanup_worker_files(job)
+            self._mark_cancelled(job)
+            return
+        except SummaryError as exc:
+            # 模型若失败，完整字幕仍保留，用户可查看字幕并重新生成。
+            self._fail(job, exc.message)
+            return
+        except Exception:  # noqa: BLE001
+            logger.exception("调用模型时发生未预期错误 job=%s", job.id)
+            self._fail(job, "生成总结时发生内部错误，请重试")
+            return
+
+        # 删除或取消发生在模型返回之后：丢弃结果，既不写回磁盘也不标记成功。
+        # 这段检查不能省：取消信号可能恰好在最后一帧之后到达，此时流式循环
+        # 已经退出，只能在这里兜住。
+        if job.is_deleted() or job.cancel_event.is_set():
+            self._cleanup_worker_files(job)
+            if job.is_deleted():
+                return
+            self._mark_cancelled(job)
+            return
+
+        result.subtitle_language = subtitle.language
+        result.subtitle_is_auto = subtitle.is_auto
+
+        with job._lock:
+            job.summary_result = result
+            # 平台字幕里带的标题比「解析中…」准确，回填一次。
+            if subtitle.title and job.title in ("", "解析中…"):
+                job.title = subtitle.title
+
+        try:
+            self._save_summary(job)
+        except OSError:
+            with job._lock:
+                job.summary_result = None
+            self._fail(job, "保存总结失败，请检查磁盘空间或目录权限")
+            return
+
+        with job._lock:
+            job.status = JobStatus.FINISHED
+            job.progress = 100.0
+            job.error = None
+            job.stage = None
+            job.phase = None
+            job.summary_preview = None
+            job.updated_at = _now()
+        self._persist(job)
+        self._broadcast(job)
+        logger.info("总结任务完成 job=%s 章节=%d", job.id, len(result.chapters))
+
     def _mark_cancelled(self, job: Job) -> None:
         with job._lock:
             job.status = JobStatus.CANCELLED
@@ -523,6 +1015,7 @@ class JobRegistry:
             job.eta = None
             # 同上：终态不应残留「下载音频流」这类过程文案
             job.phase = None
+            job.stage = None
             # 合并下载时，视频流下完会把进度推到 100，随后还有音频流。
             # 若此时取消，100% 与「已取消」自相矛盾（进度是单路相对值，
             # 不是任务整体的完成度）。置空让前端显示为未知，而不是假装下完了。

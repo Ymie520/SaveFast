@@ -1,5 +1,5 @@
 /**
- * 页面外壳：点阵背景 + 导航 + 内容 + 页脚。
+ * 页面外壳：导航 + 内容 + 页脚。
  *
  * 所有视图共用，保证导航与页脚只写一次。
  * 同时负责检测后端可用性，工具链异常时在顶部给出警告条。
@@ -52,7 +52,7 @@ export function PageShell({ children, withFooter = true, className }: PageShellP
 
       {showWarning && (
         <div className="border-b border-warning/20 bg-warning/5">
-          <div className="mx-auto flex max-w-6xl items-start gap-3 px-4 py-3 sm:px-6">
+          <div className="mx-auto flex max-w-page items-start gap-3 px-4 py-3 sm:px-6 lg:px-8">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
             <p className="flex-1 text-sm text-warning">{ffmpegWarning}</p>
             <button

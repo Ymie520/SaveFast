@@ -28,6 +28,7 @@ from .jobs import registry
 from .models import HealthResponse
 from .routers import jobs as jobs_router
 from .routers import parse as parse_router
+from .routers import summaries as summaries_router
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -142,6 +143,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 # API 路由统一挂 /api 前缀
 app.include_router(parse_router.router, prefix="/api")
 app.include_router(jobs_router.router, prefix="/api")
+app.include_router(summaries_router.router, prefix="/api")
 
 
 # --------------------------------------------------------------------------

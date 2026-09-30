@@ -11,6 +11,7 @@ import { DownloadView } from '@/views/DownloadView'
 import { FeaturesView } from '@/views/FeaturesView'
 import { HomeView } from '@/views/HomeView'
 import { PlansView } from '@/views/PlansView'
+import { SummaryView } from '@/views/SummaryView'
 import { TasksView } from '@/views/TasksView'
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
           <Route path="/plans" element={<PlansView />} />
           <Route path="/download" element={<DownloadView />} />
           <Route path="/tasks" element={<TasksView />} />
+          <Route path="/summary/:jobId" element={<SummaryView />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>

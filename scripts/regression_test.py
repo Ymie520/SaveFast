@@ -65,7 +65,17 @@ def test_delete_race() -> None:
     settings.download_dir = temp_dir
     registry = JobRegistry()
 
-    def fake_download(url, format_id, out_dir, *, cancel_event, on_progress, title_hint=None):
+    def fake_download(
+        url,
+        format_id,
+        out_dir,
+        *,
+        cancel_event,
+        on_progress,
+        title_hint=None,
+        subtitle_language=None,
+        subtitle_is_auto=False,
+    ):
         out_dir.mkdir(parents=True, exist_ok=True)
         for _ in range(50):
             if cancel_event.is_set():
@@ -91,9 +101,52 @@ def test_delete_race() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def test_subtitle_file_pick() -> None:
+    """取字幕时必须按实际落盘后缀匹配。
+
+    回归点：B站 的字幕轨道只有 srt，yt-dlp 会在 `subtitlesformat="vtt"` 时
+    降级写出 `.srt` 文件（`_write_subtitles` 用字幕项自身的 ext 拼文件名）。
+    早先的实现按「请求的格式」筛文件，一个都找不到，把「已取到字幕」
+    误判成「平台未返回字幕正文」。
+    """
+    from backend.ytdlp_service import _pick_subtitle_file
+
+    temp_dir = Path(tempfile.mkdtemp(prefix="vidgrab-subs-"))
+    try:
+        # 空目录：没有任何字幕文件
+        assert _pick_subtitle_file(temp_dir) is None, "空目录应返回 None"
+
+        # 只请求了 vtt，但平台只有 srt —— 这正是 B站 的情形
+        srt = temp_dir / "BV1xx.zh-Hans.srt"
+        srt.write_text(
+            "1\n00:00:01,000 --> 00:00:03,000\n你好，世界\n\n",
+            encoding="utf-8",
+        )
+        assert _pick_subtitle_file(temp_dir) == srt, "应识别出 srt 字幕文件"
+
+        # 同时存在两种格式时取体积最大的那个（正片字幕通常更完整）
+        vtt = temp_dir / "BV1xx.en.vtt"
+        vtt.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n\n", encoding="utf-8")
+        assert _pick_subtitle_file(temp_dir) == srt, "体积更大的 srt 应优先"
+
+        # 其它后缀不该被误认成字幕
+        (temp_dir / "BV1xx.mp4").write_bytes(b"x" * 9999)
+        assert _pick_subtitle_file(temp_dir) == srt, "视频文件不应被当成字幕"
+
+        # 解析出来的正文要能被 subtitle_parser 正常读回（srt 的时间码是逗号分隔）
+        from backend.subtitle_parser import build_segments, parse_subtitle
+
+        cues = parse_subtitle(srt.read_text(encoding="utf-8"))
+        assert len(cues) == 1 and cues[0].text == "你好，世界", cues
+        assert len(build_segments(cues)) == 1
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 async def main() -> None:
     await test_parse_timeout()
     test_delete_race()
+    test_subtitle_file_pick()
 
     health_response = await health()
     assert health_response.available, health_response
@@ -119,7 +172,7 @@ async def main() -> None:
     else:
         raise AssertionError("预期字幕格式校验失败")
 
-    print("回归测试通过：解析超时、删除竞态、健康状态、链接校验、字幕参数")
+    print("回归测试通过：解析超时、删除竞态、字幕文件识别、健康状态、链接校验、字幕参数")
 
 
 if __name__ == "__main__":

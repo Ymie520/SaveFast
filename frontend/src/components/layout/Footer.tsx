@@ -42,26 +42,26 @@ const LINK_GROUPS: { title: string; links: { label: string; to: string }[] }[] =
 export function Footer() {
   return (
     <footer className="border-t border-border bg-surface">
-      <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
+      <div className="mx-auto max-w-page px-4 py-16 sm:px-6 lg:px-8">
         <div className="grid gap-10 md:grid-cols-[1.5fr_repeat(3,1fr)]">
           <div>
             <Logo />
             <p className="mt-4 max-w-xs text-sm leading-relaxed text-secondary">
-              粘贴一个链接，把全网视频存到本地。支持 1000+ 平台，可选清晰度，实时查看进度。
+              粘贴一个链接，把全网视频存到本地。支持 1000+ 平台，可选清晰度与字幕，实时查看进度。
             </p>
             <div className="mt-5 flex items-center gap-3">
               <a
                 href="https://github.com/yt-dlp/yt-dlp"
                 target="_blank"
                 rel="noreferrer noopener"
-                className="flex size-9 items-center justify-center rounded-lg border border-border text-muted transition-colors duration-200 hover:border-border-strong hover:text-primary"
+                className="flex size-10 items-center justify-center rounded-full border border-border text-muted transition-colors duration-200 hover:border-border-strong hover:text-primary"
                 aria-label="yt-dlp 项目主页"
               >
                 <Code2 className="size-4" />
               </a>
               <a
                 href="mailto:contact@example.com"
-                className="flex size-9 items-center justify-center rounded-lg border border-border text-muted transition-colors duration-200 hover:border-border-strong hover:text-primary"
+                className="flex size-10 items-center justify-center rounded-full border border-border text-muted transition-colors duration-200 hover:border-border-strong hover:text-primary"
                 aria-label="联系邮箱"
               >
                 <Mail className="size-4" />
@@ -71,7 +71,7 @@ export function Footer() {
 
           {LINK_GROUPS.map((group) => (
             <div key={group.title}>
-              <h3 className="text-sm font-semibold text-primary">{group.title}</h3>
+              <h3 className="text-base font-semibold text-primary">{group.title}</h3>
               <ul className="mt-4 space-y-3">
                 {group.links.map((link) => (
                   <li key={link.label}>

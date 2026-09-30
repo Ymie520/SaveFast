@@ -51,8 +51,16 @@ async def create_job(payload: JobCreateRequest) -> JobCreateResponse:
         thumbnail=payload.thumbnail,
         platform=payload.platform,
         format_label=payload.format_label,
+        subtitle_language=payload.subtitle_language,
+        subtitle_is_auto=payload.subtitle_is_auto,
     )
-    logger.info("创建任务 job=%s url=%s format=%s", job.id, payload.url, format_id)
+    logger.info(
+        "创建任务 job=%s url=%s format=%s subtitle=%s",
+        job.id,
+        payload.url,
+        format_id,
+        payload.subtitle_language or "无",
+    )
     return JobCreateResponse(job_id=job.id)
 
 

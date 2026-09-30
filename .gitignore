@@ -1,3 +1,9 @@
+# 环境变量与密钥（含 API Key，绝不入版本控制）
+.env
+
+# 浏览器登录态（B站 扫码登录的持久化 profile，含 Cookie，绝不入版本控制）
+.browser-profile/
+
 # Python
 .venv/
 __pycache__/
@@ -6,6 +12,9 @@ __pycache__/
 
 # 下载产物
 downloads/
+
+# AI 总结结果
+summaries/
 
 # Node
 node_modules/

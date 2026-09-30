@@ -8,9 +8,9 @@ import type { ReactNode } from 'react'
 
 import { cn } from '@/lib/cn'
 
-/** 基础骨架块：微弱的紫色脉冲 */
+/** 基础骨架块：微弱的蓝色脉冲 */
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn('animate-pulse rounded-lg bg-elevated', className)} aria-hidden="true" />
+  return <div className={cn('animate-pulse rounded-xl bg-elevated', className)} aria-hidden="true" />
 }
 
 /** 解析结果卡的骨架屏 */

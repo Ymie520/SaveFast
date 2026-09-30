@@ -64,11 +64,10 @@ export function useJobStream(
   const jobRef = useRef<JobDetail | null>(initialJob)
 
   useEffect(() => {
-    jobRef.current = initialJob
-    if (initialJob) {
-      setJob(initialJob)
-    }
-  }, [initialJob])
+    jobRef.current = initialJob?.id === jobId ? initialJob : null
+    setJob(jobRef.current)
+    setError(null)
+  }, [initialJob, jobId])
 
   useEffect(() => {
     if (!jobId || !enabled) {
@@ -122,6 +121,7 @@ export function useJobStream(
         }
         try {
           const latest = await getJob(jobId)
+          if (disposed) return
           const done = apply(latest)
           if (done) {
             cleanup()
@@ -243,9 +243,11 @@ export const STATUS_LABELS: Record<JobStatus, string> = {
   finished: '已完成',
   error: '失败',
   cancelled: '已取消',
+  fetching_subtitle: '获取字幕中',
+  summarizing: 'AI 总结中',
 }
 
-/** 状态徽章的 Tailwind 类。深色主题下用低饱和底色 + 高亮文字。 */
+/** 状态徽章的 Tailwind 类。低饱和底色 + 高亮文字。 */
 export const STATUS_STYLES: Record<JobStatus, string> = {
   queued: 'bg-elevated text-secondary',
   downloading: 'bg-brand/15 text-brand-light',
@@ -253,9 +255,17 @@ export const STATUS_STYLES: Record<JobStatus, string> = {
   finished: 'bg-accent/15 text-accent',
   error: 'bg-danger/15 text-danger',
   cancelled: 'bg-elevated text-muted',
+  fetching_subtitle: 'bg-brand/15 text-brand-light',
+  summarizing: 'bg-brand/15 text-brand-light',
 }
 
 /** 判断任务是否可取消 */
 export function isCancellable(status: JobStatus): boolean {
-  return status === 'queued' || status === 'downloading' || status === 'postprocessing'
+  return (
+    status === 'queued' ||
+    status === 'downloading' ||
+    status === 'postprocessing' ||
+    status === 'fetching_subtitle' ||
+    status === 'summarizing'
+  )
 }

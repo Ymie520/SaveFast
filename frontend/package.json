@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "VidGrab 前端：视频下载与任务中心界面（暗紫深色主题）",
+  "description": "VidGrab 前端：视频下载、字幕内嵌与 AI 解读界面（蓝白主题）",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
