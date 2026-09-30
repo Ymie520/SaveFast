@@ -75,6 +75,8 @@ const SUGGESTED_QUESTIONS = [
 
 interface AiInsightPanelProps {
   jobId: string
+  /** 独立结果页的布局类名，例如全屏工作区中的填充样式 */
+  className?: string
   /** 任务快照：用于展示进行中的阶段与失败原因 */
   job: JobDetail | null
   /** 已完成的总结结果；为 null 表示还没生成好 */
@@ -107,6 +109,7 @@ interface AiInsightPanelProps {
 }
 
 export function AiInsightPanel({
+  className,
   jobId,
   job,
   result,
@@ -190,7 +193,7 @@ export function AiInsightPanel({
   }, [jobId])
 
   return (
-    <Card className="mt-4" innerClassName="p-0">
+    <Card className={cn('mt-4', className)} innerClassName="p-0">
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
         <Sparkles className="size-4 text-brand" />
         <h3 className="text-sm font-medium text-primary">AI 解读</h3>

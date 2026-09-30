@@ -1,39 +1,32 @@
-/* VidGrab 参考图风格：白色、浅蓝灰和明亮蓝色。 */
+/* VidGrab 的主题令牌：冷白画布、墨蓝文字和电光蓝行动色。 */
 @import 'tailwindcss';
 
 @theme {
-  --color-canvas: #f7faff;
+  --color-canvas: #f4f7fb;
   --color-surface: #ffffff;
-  --color-elevated: #f1f6ff;
-  --color-inset: #fbfdff;
-  --color-primary: #20252d;
-  --color-secondary: #77808d;
-  --color-muted: #a2aab5;
-  --color-brand: #287cf5;
-  --color-brand-hover: #1769df;
-  --color-brand-light: #287cf5;
-  --color-accent: #4b93ff;
+  --color-elevated: #edf4ff;
+  --color-inset: #f8fbff;
+  --color-primary: #142033;
+  --color-secondary: #617086;
+  --color-muted: #92a0b4;
+  --color-brand: #246beb;
+  --color-brand-hover: #1558cf;
+  --color-brand-light: #70a4ff;
+  --color-accent: #bfe8ff;
   --color-danger: #e25555;
-  --color-warning: #c58a2d;
-  --color-success: #31ad78;
-  --color-border: rgba(54, 91, 130, 0.12);
-  --color-border-strong: rgba(40, 124, 245, 0.28);
+  --color-warning: #b98226;
+  --color-success: #2ca874;
+  --color-border: rgba(34, 72, 115, 0.14);
+  --color-border-strong: rgba(36, 107, 235, 0.34);
 
-  /*
-    字号阶梯。只上调了最小两档：
-    Tailwind 默认的 text-xs=12px / text-sm=14px 在中文界面里偏小（中文笔画密度高，
-    同字号的可读性低于拉丁字母），而这两档占了全站绝大部分正文。
-    其余档位沿用默认值，需要更大的展示级标题时用 text-5xl / text-6xl。
-  */
+  /* 中文界面正文略放大，营销页通过间距而不是空白制造层级。 */
   --text-xs: 0.8125rem;
   --text-xs--line-height: 1.25rem;
   --text-sm: 0.9375rem;
   --text-sm--line-height: 1.5rem;
 
-  /* 页面内容容器统一宽度：导航、页脚、各页面共用，避免左右边缘对不齐 */
-  --container-page: 72rem;
-
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', 'PingFang SC', 'Microsoft YaHei', Arial, sans-serif;
+  --container-page: 74rem;
+  --font-sans: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Courier New', monospace;
   --animate-shimmer: shimmer 2s linear infinite;
   --animate-indeterminate: indeterminate 1.6s ease-in-out infinite;
@@ -51,13 +44,13 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
-  h1, h2, h3 { letter-spacing: -0.02em; }
+  h1, h2, h3 { letter-spacing: -0.025em; }
   ::-webkit-scrollbar { width: 9px; height: 9px; }
   ::-webkit-scrollbar-track { background: var(--color-canvas); }
-  ::-webkit-scrollbar-thumb { background: rgba(40, 124, 245, 0.18); border: 2px solid var(--color-canvas); border-radius: 9999px; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(40, 124, 245, 0.32); }
+  ::-webkit-scrollbar-thumb { background: rgba(36, 107, 235, 0.18); border: 2px solid var(--color-canvas); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(36, 107, 235, 0.32); }
   :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
-  ::selection { background: rgba(40, 124, 245, 0.16); color: var(--color-primary); }
+  ::selection { background: rgba(36, 107, 235, 0.16); color: var(--color-primary); }
 }
 
 @keyframes shimmer { from { background-position: 0 0; } to { background-position: 2rem 0; } }
@@ -67,10 +60,10 @@
   100% { transform: translateX(120%) scaleX(0.4); }
 }
 
-@utility glow-ring { background-image: linear-gradient(to bottom, rgba(40, 124, 245, 0.16), rgba(40, 124, 245, 0.04)); }
+@utility glow-ring { background-image: linear-gradient(to bottom, rgba(36, 107, 235, 0.14), rgba(36, 107, 235, 0.04)); }
 
-[data-reveal='pending'] { opacity: 0; transform: translateY(10px); }
-[data-reveal='shown'] { opacity: 1; transform: translateY(0); transition: opacity 350ms ease-out, transform 350ms ease-out; }
+[data-reveal='pending'] { opacity: 0; transform: translateY(8px); }
+[data-reveal='shown'] { opacity: 1; transform: translateY(0); transition: opacity 300ms ease-out, transform 300ms ease-out; }
 
 @media (prefers-reduced-motion: reduce) {
   [data-reveal='pending'] { opacity: 1; transform: none; }

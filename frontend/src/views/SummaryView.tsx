@@ -119,9 +119,9 @@ export function SummaryView() {
 
   if (loadError && !current) {
     return (
-      <PageShell>
-        <div className="mx-auto max-w-page px-4 py-20 sm:px-6 lg:px-8">
-          <Card innerClassName="p-6 text-center">
+      <PageShell withFooter={false}>
+        <div className="mx-auto flex min-h-[calc(100vh-3.5rem)] w-full max-w-[100rem] items-center justify-center px-3 py-6 sm:px-5 lg:px-6">
+          <Card className="w-full max-w-xl" innerClassName="p-6 text-center">
             <AlertTriangle className="mx-auto size-6 text-danger" />
             <p className="mt-3 text-sm text-danger">{loadError}</p>
             <div className="mt-4 flex justify-center gap-2">
@@ -139,59 +139,74 @@ export function SummaryView() {
   }
 
   return (
-    <PageShell>
-      <div className="mx-auto max-w-4xl px-4 pt-10 pb-16 sm:px-6 lg:px-8">
+    <PageShell withFooter={false}>
+      <div className="mx-auto flex min-h-[calc(100vh-3.5rem)] w-full max-w-[100rem] flex-col overflow-hidden px-3 py-3 sm:px-5 lg:h-[calc(100vh-3.5rem)] lg:px-6">
         <button
           type="button"
           onClick={() => navigate(-1)}
-          className="mb-5 inline-flex items-center gap-1.5 text-sm text-secondary transition-colors hover:text-brand"
+          className="mb-3 inline-flex w-fit items-center gap-1.5 text-sm text-secondary transition-colors hover:text-brand"
         >
           <ArrowLeft className="size-4" />
           返回
         </button>
 
-        {current && <VideoHeader job={current} />}
+        <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
+          <aside className="min-w-0 overflow-y-auto lg:pr-1">
+            {current && <VideoHeader job={current} sidebar />}
+            {current && !isDone && (
+              <ProgressPanel job={current} mode={mode} busy={busy} onCancel={handleCancel} onRetry={handleRetry} />
+            )}
+          </aside>
 
-        {current && !isDone && (
-          <ProgressPanel job={current} mode={mode} busy={busy} onCancel={handleCancel} onRetry={handleRetry} />
-        )}
-
-        {current && (
-          <AiInsightPanel
-            key={jobId}
-            jobId={jobId}
-            job={current}
-            result={visibleResult}
-            resultError={resultError}
-            resultPending={isDone && !visibleResult && !resultError}
-            videoUrl={current.url}
-            retrying={busy === 'retry'}
-            onRetry={() => void handleRetry()}
-          />
-        )}
+          <section className="min-h-0 min-w-0 overflow-y-auto lg:pr-1">
+            {current && (
+              <AiInsightPanel
+                key={jobId}
+                className="mt-0"
+                jobId={jobId}
+                job={current}
+                result={visibleResult}
+                resultError={resultError}
+                resultPending={isDone && !visibleResult && !resultError}
+                videoUrl={current.url}
+                retrying={busy === 'retry'}
+                onRetry={() => void handleRetry()}
+              />
+            )}
+          </section>
+        </div>
       </div>
     </PageShell>
   )
 }
 
 /** 视频信息卡 */
-function VideoHeader({ job }: { job: JobDetail }) {
+function VideoHeader({ job, sidebar = false }: { job: JobDetail; sidebar?: boolean }) {
   return (
-    <div className="grid gap-5 rounded-2xl border border-border bg-surface p-5 shadow-sm sm:grid-cols-[180px_1fr]">
+    <div className={cn(
+      'rounded-2xl border border-border bg-surface shadow-sm',
+      sidebar ? 'flex flex-col gap-3 p-4' : 'grid gap-5 p-5 sm:grid-cols-[180px_1fr]',
+    )}>
       {job.thumbnail ? (
         <img
           src={job.thumbnail}
           alt=""
           referrerPolicy="no-referrer"
-          className="aspect-video w-full rounded-xl object-cover sm:h-28"
+          className={cn(
+            'w-full rounded-xl object-cover',
+            sidebar ? 'aspect-video' : 'aspect-video sm:h-28',
+          )}
         />
       ) : (
-        <div className="flex aspect-video items-center justify-center rounded-xl bg-elevated text-muted sm:h-28">
+        <div className={cn(
+          'flex items-center justify-center rounded-xl bg-elevated text-muted',
+          sidebar ? 'aspect-video' : 'aspect-video sm:h-28',
+        )}>
           <Film className="size-7" />
         </div>
       )}
       <div className="min-w-0">
-        <h1 className="text-xl font-semibold leading-snug text-primary">{job.title}</h1>
+        <h1 className={cn('font-semibold leading-snug text-primary', sidebar ? 'text-base' : 'text-xl')}>{job.title}</h1>
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-secondary">
           {job.platform && <Badge tone="brand">{job.platform}</Badge>}
           <span className="flex items-center gap-1.5">
