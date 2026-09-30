@@ -1,7 +1,7 @@
 /**
  * 任务进度订阅 hook。
  *
- * 为什么不用单纯的 EventSource：见 `docs/开发文档.md` 第四部分第 10 条。
+ * 为什么不用单纯的 EventSource：见 `README.md`中的相关约束 10 条。
  * 经过 Vite dev server 的 http-proxy 时，SSE 事件流可能被缓冲，导致进度长时间不动。
  * 更麻烦的是 EventSource 在部分失败场景下 readyState 不会触发 onerror，
  * 前端会静默卡死，用户只看到进度条停住却没有任何提示。

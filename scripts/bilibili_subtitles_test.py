@@ -4,7 +4,7 @@
 
 本脚本不启动服务、不读取项目 `.env`，也不访问真实网络。导入后端模块前先
 注入最小测试配置，并用假 Session/Response 覆盖 `curl_cffi` 的请求入口。
-测试依据：`docs/开发文档.md` 第四部分第 20 条的 B站字幕链路与安全边界。
+测试依据：`README.md`中的相关约束 20 条的 B站字幕链路与安全边界。
 """
 
 from __future__ import annotations

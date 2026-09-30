@@ -1,6 +1,6 @@
 """抖音浏览器适配器。
 
-为什么需要它（见 `docs/开发文档.md` 第四部分）：
+为什么需要它（见 `README.md`）：
 
 抖音的 `aweme/v1/web/aweme/detail/` 接口要求页面脚本生成的签名参数（a_bogus）
 以及新鲜会话。yt-dlp 与纯 HTTP 客户端（含 curl_cffi 浏览器指纹）都会被 WAF

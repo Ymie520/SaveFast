@@ -1,7 +1,7 @@
 ﻿# VidGrab 初始化脚本
 #
 # 做四件事（全部幂等，可重复执行）：
-#   1. 用 Python 3.12 建独立 venv（不要用 Anaconda 的 3.14，见 `docs/开发文档.md` 第四部分第 1 条）
+#   1. 用 Python 3.12 建独立 venv（不要用 Anaconda 的 3.14，见 `README.md`中的相关约束 1 条）
 #   2. 安装 requirements.txt 中的后端依赖
 #   3. 预热 ffmpeg 与 ffprobe 二进制（首次约 100MB，提前下载避免首次下载视频时卡住）
 #   4. 安装前端 npm 依赖

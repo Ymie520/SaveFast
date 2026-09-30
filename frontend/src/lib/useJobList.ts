@@ -6,7 +6,7 @@
  *     并发数默认是 2（见 backend/config.py），所以同时最多只有 2 个 EventSource，
  *     不会给浏览器和后端造成压力。
  *   - 任务进入终态后立即关闭对应连接，避免连接泄漏。
- *   - 另有一个低频轮询作为兜底：SSE 全挂掉时列表仍能刷新（见 `docs/开发文档.md` 第四部分第 10 条）。
+ *   - 另有一个低频轮询作为兜底：SSE 全挂掉时列表仍能刷新（见 `README.md`中的相关约束 10 条）。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'

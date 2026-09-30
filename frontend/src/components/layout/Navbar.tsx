@@ -22,7 +22,7 @@ export function Navbar() {
   /**
    * 账号体系尚未开发。
    *
-   * 登录与注册先只做占位提示，不渲染假表单、不伪造支付流程（见 `docs/开发文档.md` 第一部分）。
+   * 登录与注册先只做占位提示，不渲染假表单、不伪造支付流程（见 `README.md`）。
    * 后续接入真实用户体系时，把这里替换成跳转 /login 与 /register 即可。
    */
   const showAccountPlaceholder = (action: '登录' | '注册') => {

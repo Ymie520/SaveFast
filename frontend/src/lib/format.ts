@@ -2,7 +2,7 @@
  * 展示用格式化工具。
  *
  * 所有函数都对 null/undefined/NaN 做兜底，返回 "—" 而不是 "NaN" 或 "undefined"。
- * 后端在 total_bytes 未知时会传 null（见 `docs/开发文档.md` 第四部分第 9 条），这里必须处理。
+ * 后端在 total_bytes 未知时会传 null（见 `README.md`中的相关约束 9 条），这里必须处理。
  */
 
 const DASH = '—'

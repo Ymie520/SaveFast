@@ -3,7 +3,7 @@
  *
  * 含品牌、三列链接与合规声明。
  * 合规声明是必需的：项目基于 yt-dlp，需明确版权责任由使用者承担
- * （见 `docs/开发文档.md` 第一部分「合规声明」）。
+ * （见 `README.md`中的相关说明合规声明」）。
  */
 
 import { Code2, Mail } from 'lucide-react'

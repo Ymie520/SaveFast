@@ -1,7 +1,7 @@
 """应用配置。
 
 所有可调参数集中在此，通过环境变量或 .env 文件覆盖。
-配置项说明见 `docs/开发文档.md` 第二部分「配置项」。
+配置项说明见 `README.md`中的相关说明配置项」。
 """
 
 from __future__ import annotations

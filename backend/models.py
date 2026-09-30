@@ -1,4 +1,4 @@
-"""Pydantic 数据模型，即 API 契约。字段说明见 `docs/开发文档.md` 第二部分「API 契约」。"""
+"""Pydantic 数据模型，即 API 契约。字段说明见 `README.md`中的相关说明API 契约」。"""
 
 from __future__ import annotations
 
@@ -419,7 +419,7 @@ class JobDetail(BaseModel):
 
     # 合并下载时会有多路流（视频流 + 音频流），进度逐路从 0 到 100。
     # 这两个字段让前端能显示"正在下载视频流/音频流"，而不是让用户
-    # 看到进度条莫名重置。见 `docs/开发文档.md` 第四部分第 14 条。
+    # 看到进度条莫名重置。见 `README.md`中的相关约束 14 条。
     stream_index: int = 1
     phase: Optional[str] = None
 

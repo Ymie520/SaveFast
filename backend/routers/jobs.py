@@ -26,7 +26,7 @@ router = APIRouter(tags=["jobs"])
 # SSE 响应头。
 # X-Accel-Buffering 用于禁用 nginx 及部分反向代理的响应缓冲，
 # 否则事件会被攒起来一次性下发，进度条就不动了。
-# 详见 `docs/开发文档.md` 第四部分第 10 条。
+# 详见 `README.md`中的相关约束 10 条。
 _SSE_HEADERS = {
     "Cache-Control": "no-cache, no-transform",
     "Connection": "keep-alive",

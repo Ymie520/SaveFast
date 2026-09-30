@@ -23,7 +23,7 @@ export default defineConfig({
         target: 'http://127.0.0.1:8000',
         changeOrigin: false,
         // SSE 事件流必须禁用缓冲，否则进度事件会被攒着一次性下发，
-        // 表现为进度条长时间不动。详见 `docs/开发文档.md` 第四部分第 10 条。
+        // 表现为进度条长时间不动。详见 `README.md`中的相关约束 10 条。
         configure: (proxy) => {
           proxy.on('proxyRes', (proxyRes) => {
             const contentType = proxyRes.headers['content-type'] ?? ''
