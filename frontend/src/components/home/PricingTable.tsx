@@ -100,7 +100,7 @@ export function PricingTable() {
             <p className="text-sm font-semibold text-brand">方案</p>
             <h2 className="mt-2 text-2xl font-bold text-primary sm:text-3xl">先免费开始，按工作量升级</h2>
           </div>
-          <p className="max-w-xl text-sm leading-relaxed text-secondary sm:text-right">当前全部已上线功能免费开放。会员方案用于展示未来的处理规模与 AI 能力，不会产生实际支付。</p>
+          <p className="max-w-xl text-sm leading-relaxed text-secondary sm:text-right">当前工具本身无需注册且不收取使用费用。会员方案用于展示未来的处理规模与 AI 能力，不会产生实际支付；AI 解读所需的大模型接口费用由所选服务商决定。</p>
         </div>
 
         <div className="mt-6 grid items-stretch gap-3 lg:grid-cols-[0.9fr_1fr_1.12fr]">
@@ -154,7 +154,7 @@ export function PricingTable() {
           })}
         </div>
 
-        <p className="mt-5 text-center text-xs leading-relaxed text-muted">当前没有账号、支付和真实额度校验；会员方案上线前，所有功能免费开放。</p>
+        <p className="mt-5 text-center text-xs leading-relaxed text-muted">当前没有账号、支付和真实额度校验；会员方案上线前，工具本身免费开放。AI 解读的模型调用费用与额度由你配置的服务商决定。</p>
       </div>
     </section>
   )

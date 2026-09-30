@@ -19,6 +19,8 @@ summaries/
 # Node
 node_modules/
 frontend/dist/
+# 预渲染用的 Node 端 bundle，构建期临时产物
+frontend/dist-ssr/
 
 # 编辑器与系统
 .vscode/

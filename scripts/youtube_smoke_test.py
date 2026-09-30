@@ -29,7 +29,7 @@ TEST_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="验证 VidGrab 的 YouTube 解析与下载")
+    parser = argparse.ArgumentParser(description="验证 SaveFast 的 YouTube 解析与下载")
     parser.add_argument("--download", action="store_true", help="额外下载 360p 测试文件")
     args = parser.parse_args()
 

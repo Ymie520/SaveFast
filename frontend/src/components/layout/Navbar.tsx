@@ -8,6 +8,7 @@ import { cn } from '@/lib/cn'
 const NAV_ITEMS = [
   { to: '/features', label: '功能', end: false },
   { to: '/download', label: '使用', end: false },
+  { to: '/guide', label: '教程', end: false },
   { to: '/faq', label: '常见问题', end: false },
   { to: '/plans', label: '定价', end: false },
 ]

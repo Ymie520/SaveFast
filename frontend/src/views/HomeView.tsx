@@ -1,6 +1,6 @@
 import { ArrowRight, Captions, Clapperboard, Download, Globe2, Sparkles } from 'lucide-react'
 import { useCallback, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 
 import { Hero } from '@/components/home/Hero'
 import { InlineDownloader } from '@/components/home/InlineDownloader'
@@ -62,7 +62,7 @@ export function HomeView() {
 
     <section className="border-b border-border bg-surface px-4 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-page">
-        <div role="tablist" aria-label="VidGrab 主功能" className="flex items-center gap-6 border-b border-border">
+        <div role="tablist" aria-label="SaveFast 主功能" className="flex items-center gap-6 border-b border-border">
           {MAIN_TABS.map((item) => {
             const isActive = item.id === tab
             return (
@@ -88,7 +88,7 @@ export function HomeView() {
     {tab === 'parse' && (
       <>
         {parsing && <div className="mx-auto max-w-page px-4 py-6 sm:px-6 lg:px-8"><ParseSkeleton /></div>}
-        {!parsing && parsed && <InlineDownloader key={parsed.url + parsed.title} parsed={parsed} />}
+        {!parsing && parsed && <div className="savefast-result-enter"><InlineDownloader key={parsed.url + parsed.title} parsed={parsed} /></div>}
 
         <section className="border-b border-border bg-surface px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
           <div className="mx-auto max-w-page">
@@ -101,7 +101,7 @@ export function HomeView() {
             </div>
             <div className="grid divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
               {WORKFLOW_POINTS.map((item, index) => (
-                <div key={item.title} className="flex gap-4 py-5 first:pt-6 last:pb-0 md:px-6 md:py-6 md:first:pl-0 md:last:pr-0">
+                <div key={item.title} className="savefast-interactive-lift flex gap-4 rounded-xl py-5 first:pt-6 last:pb-0 md:px-6 md:py-6 md:first:pl-0 md:last:pr-0">
                   <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-elevated text-brand"><item.icon className="size-5" /></div>
                   <div>
                     <div className="flex items-center gap-2"><span className="font-mono text-xs text-muted">0{index + 1}</span><h3 className="text-base font-semibold text-primary">{item.title}</h3></div>
@@ -116,14 +116,17 @@ export function HomeView() {
         <section className="px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
           <div className="mx-auto grid max-w-page gap-8 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:items-center">
             <div>
-              <p className="text-sm font-semibold text-brand">为什么是 VidGrab</p>
+              <p className="text-sm font-semibold text-brand">为什么是 SaveFast</p>
               <h2 className="mt-2 text-2xl font-bold text-primary sm:text-3xl">把选择权留给你，把重复操作交给工具</h2>
               <p className="mt-3 max-w-lg text-sm leading-relaxed text-secondary sm:text-base">平台字幕、输出格式和 AI 解读都按需选择。完整字幕与模型输入分开保存，下载和总结不会互相绑死。</p>
-              <Button className="mt-5" onClick={() => switchTab('parse')} trailingIcon={<ArrowRight className="size-4" />}>开始免费使用</Button>
+              <div className="mt-5 flex flex-wrap items-center gap-4">
+                <Button onClick={() => switchTab('parse')} trailingIcon={<ArrowRight className="size-4" />}>开始免费使用</Button>
+                <Link to="/about" className="text-sm font-semibold text-brand transition-colors hover:text-brand-hover">了解产品与边界</Link>
+              </div>
             </div>
             <div className="grid border-y border-border sm:grid-cols-3 lg:border-l lg:border-y-0">
               {CAPABILITIES.map((item) => (
-                <div key={item.label} className="border-b border-border py-4 last:border-b-0 sm:border-b-0 sm:border-r sm:px-5 sm:first:pl-0 sm:last:border-r-0 lg:py-5">
+                <div key={item.label} className="savefast-interactive-lift rounded-xl border-b border-border py-4 last:border-b-0 sm:border-b-0 sm:border-r sm:px-5 sm:first:pl-0 sm:last:border-r-0 lg:py-5">
                   <item.icon className="size-5 text-brand" />
                   <p className="mt-3 text-sm font-semibold text-primary">{item.label}</p>
                   <p className="mt-1.5 text-sm leading-relaxed text-secondary">{item.value}</p>

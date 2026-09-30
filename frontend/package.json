@@ -1,12 +1,15 @@
 {
-  "name": "vidgrab-frontend",
+  "name": "savefast-frontend",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "VidGrab 前端：视频下载、字幕内嵌与 AI 解读界面（蓝白主题）",
+  "description": "SaveFast 前端：视频下载、字幕内嵌与 AI 解读界面（蓝白主题）",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:ssr": "vite build --config vite.ssr.config.ts",
+    "prerender": "node scripts/prerender.mjs",
+    "build:all": "npm run build && npm run build:ssr && npm run prerender",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },

@@ -29,6 +29,12 @@
 - [x] 总结结果页改为桌面全屏双栏工作区，右侧 AI 解读区域独立滚动，移动端保持单列
 - [x] 常见问题页面与导航入口，文案按当前实际支持的功能编写
 - [x] 蓝白主题、响应式页面和任务类型分流
+- [x] SEO 基础建设：全站 TDK 唯一真源、canonical、Open Graph、Twitter Card、JSON-LD 结构化数据、robots.txt 与 sitemap.xml
+- [x] 构建期预渲染：16 份路由 HTML 各自带独立 TDK，不支持 JavaScript 的搜索引擎也能读到完整正文
+- [x] GEO 基础建设：产品说明页、统一产品事实、AI 可读的 `llms.txt`/`llms-full.txt`、公开抓取规则和实体关联结构化数据
+- [x] 教程中心与 5 篇教程页（B站下载、YouTube 字幕、视频 AI 总结、抖音限制、字幕导出格式）
+- [x] 隐私政策与使用条款页，修复页脚失效链接并补齐信任信号
+- [x] 站点图标与 1200x630 社交分享图素材
 
 ## 本地回归覆盖
 
@@ -49,6 +55,9 @@
 
 ## 待开发
 
+- [ ] SEO 上线动作：配置正式域名后把 sitemap 提交到 Google Search Console、百度搜索资源平台、Bing 与 360、搜狗
+- [ ] GEO 上线动作：配置正式域名并确认公开站点可访问 `about`、`llms.txt`、`llms-full.txt`、教程和 FAQ；再用目标 AI 搜索平台逐项验证抓取与引用情况
+- [ ] SEO 上线动作：用 Google Rich Results Test 验证结构化数据，用 PageSpeed Insights 检查 Core Web Vitals，配置 HTTPS 与 301 重定向
 - [ ] 用户注册、登录和权限体系
 - [ ] 公网部署限流、配额和任务隔离
 - [ ] 真实会员套餐、额度和支付
@@ -69,6 +78,9 @@
 - 公网部署相关的用户鉴权、限流、配额和支付功能尚未完成，当前定位是本机自用。
 - 部分旧的前端提示和源码注释仍把 B站字幕描述为必须登录；当前实际文档口径是公开接口优先、Cookie 可选，后续需要统一代码文案。
 - 浏览器 Cookie 数据库被占用时，`bilibili_login.py --from-browser` 需要先完全退出浏览器。
+- `SITE_URL` 默认是占位地址 `https://vidgrab.example.com`，canonical、og:url 与 sitemap 都使用它。上线前必须设置 `VITE_SITE_URL` 并重新构建，否则这些绝对地址指向不存在的域名。
+- 邮箱已设置为 `2278042430@qq.com`。如果以后更换联系邮箱，请同步修改页脚链接。
+- `/home` 与 `/download` 的 canonical 都指向 `/`，因此只有一个页面参与首页排名；`/download` 若需独立排名，必须另行设计差异化内容。
 
 ## 验证记录
 

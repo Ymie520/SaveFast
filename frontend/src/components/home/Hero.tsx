@@ -47,16 +47,16 @@ export function Hero({ onParsed, onParsingChange }: { onParsed: (result: ParseRe
     <section className="border-b border-border bg-canvas px-4 pb-10 pt-8 sm:px-6 sm:pb-12 sm:pt-12 lg:px-8 lg:pt-14">
       <div className="mx-auto max-w-page">
         <div className="grid items-center gap-8 lg:grid-cols-[minmax(0,1.12fr)_minmax(20rem,0.88fr)] lg:gap-12">
-          <div>
+          <div className="savefast-motion-rise">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-secondary">
-              <span className="inline-flex items-center gap-2 font-medium text-brand"><span className="size-2 rounded-full bg-success" />视频工作台</span>
+              <span className="inline-flex items-center gap-2 font-medium text-brand"><span className="savefast-status-dot size-2 rounded-full bg-success" />视频工作台</span>
               <span className="hidden text-muted sm:inline">下载 · 字幕 · AI 解读</span>
             </div>
             <h1 className="mt-5 max-w-2xl text-4xl font-bold leading-[1.12] tracking-tight text-primary sm:text-5xl lg:text-[3.75rem]">
               把视频保存下来，<span className="block">也把重点留下来</span>
             </h1>
             <p className="mt-5 max-w-xl text-base leading-relaxed text-secondary sm:text-lg">
-              粘贴一个链接，先选清晰度和字幕，再决定下载或生成解读。支持 YouTube、Bilibili、抖音、TikTok 等平台。
+              SaveFast 是一个基于平台字幕的视频下载与 AI 解读工具。粘贴链接后，先选清晰度和字幕，再决定下载或生成解读；支持 YouTube、Bilibili、抖音、TikTok 等平台。
             </p>
 
             <div id="hero-input" className="mt-7 max-w-2xl scroll-mt-24">
@@ -104,7 +104,7 @@ export function Hero({ onParsed, onParsingChange }: { onParsed: (result: ParseRe
             </div>
           </div>
 
-          <div className="rounded-2xl border border-border bg-surface p-5 shadow-sm lg:mt-5">
+          <div className="savefast-motion-rise-delay rounded-2xl border border-border bg-surface p-5 shadow-sm lg:mt-5">
             <div className="flex items-center justify-between border-b border-border pb-4">
               <div>
                 <p className="text-xs font-semibold tracking-[0.12em] text-brand">处理流程</p>
@@ -114,7 +114,7 @@ export function Hero({ onParsed, onParsingChange }: { onParsed: (result: ParseRe
             </div>
             <div className="divide-y divide-border">
               {WORKFLOW.map((step, index) => (
-                <div key={step.title} className="flex gap-3.5 py-4 first:pt-5 last:pb-2">
+                <div key={step.title} className="savefast-interactive-lift -mx-2 flex gap-3.5 rounded-xl px-2 py-4 first:pt-5 last:pb-2">
                   <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-elevated text-brand">
                     <step.icon className="size-4.5" />
                   </div>

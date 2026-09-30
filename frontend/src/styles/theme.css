@@ -1,4 +1,4 @@
-/* VidGrab 的主题令牌：冷白画布、墨蓝文字和电光蓝行动色。 */
+/* SaveFast 的主题令牌：冷白画布、墨蓝文字和电光蓝行动色。 */
 @import 'tailwindcss';
 
 @theme {
@@ -30,6 +30,8 @@
   --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Courier New', monospace;
   --animate-shimmer: shimmer 2s linear infinite;
   --animate-indeterminate: indeterminate 1.6s ease-in-out infinite;
+  --animate-savefast-rise: savefast-rise 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-savefast-pulse: savefast-pulse 2.4s ease-in-out infinite;
 }
 
 @layer base {
@@ -60,6 +62,44 @@
   100% { transform: translateX(120%) scaleX(0.4); }
 }
 
+@keyframes savefast-rise {
+  from { transform: translateY(8px); }
+  to { transform: translateY(0); }
+}
+@keyframes savefast-pulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@layer components {
+  .savefast-motion-rise {
+    animation: var(--animate-savefast-rise);
+  }
+  .savefast-motion-rise-delay {
+    animation: var(--animate-savefast-rise);
+    animation-delay: 90ms;
+  }
+  .savefast-interactive-lift {
+    transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease, background-color 180ms ease;
+  }
+  .savefast-interactive-lift:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 10px 24px rgba(20, 32, 51, 0.08);
+  }
+  .savefast-logo-mark {
+    transition: transform 180ms ease;
+  }
+  .savefast-logo:hover .savefast-logo-mark {
+    transform: rotate(-8deg) scale(1.04);
+  }
+  .savefast-status-dot {
+    animation: var(--animate-savefast-pulse);
+  }
+  .savefast-result-enter {
+    animation: savefast-rise 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
 @utility glow-ring { background-image: linear-gradient(to bottom, rgba(36, 107, 235, 0.14), rgba(36, 107, 235, 0.04)); }
 
 [data-reveal='pending'] { opacity: 0; transform: translateY(8px); }
@@ -70,4 +110,20 @@
   [data-reveal='shown'] { transition: none; }
   .animate-shimmer, .animate-indeterminate { animation: none; }
   html { scroll-behavior: auto; }
+  .savefast-motion-rise,
+  .savefast-motion-rise-delay,
+  .savefast-result-enter,
+  .savefast-status-dot {
+    animation: none;
+  }
+  .savefast-interactive-lift,
+  .savefast-logo-mark {
+    transition: none;
+  }
+  .savefast-interactive-lift:hover,
+  .savefast-logo:hover .savefast-logo-mark {
+    transform: none;
+    box-shadow: none;
+  }
+
 }

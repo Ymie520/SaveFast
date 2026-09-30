@@ -1,4 +1,4 @@
-# VidGrab
+# SaveFast
 
 基于 `yt-dlp` 的本地视频下载与 AI 解读工具：解析链接、选择清晰度、下载视频，并使用平台自带字幕生成总结摘要、字幕文本、思维导图和 AI 问答。
 
@@ -24,9 +24,15 @@
 - `backend/models.py`：API 请求、响应和任务状态模型
 - `backend/routers/`：解析、任务和 AI 解读 API 路由
 - `frontend/src/`：React 页面、组件和前端 API 客户端
+- `frontend/src/lib/seo.ts`：全站 TDK、canonical、结构化数据与 sitemap 的唯一真源
+- `frontend/src/lib/guides.ts`：教程页正文数据
+- `frontend/src/lib/faqs.ts`：常见问题数据，页面与 FAQPage 结构化数据共用
 - `frontend/src/components/summary/`：总结摘要、字幕文本、思维导图和 AI 问答 Tab
-- `scripts/`：初始化、启动、构建、登录和测试脚本
-- `docs/`：补充资料；当前进度以 `TODO.md` 为准
+- `frontend/public/`：站点图标与社交分享图
+- `frontend/scripts/prerender.mjs`：构建期预渲染与 robots/sitemap 生成
+- `frontend/vite.ssr.config.ts`：预渲染用的 SSR 构建配置
+- `scripts/`：初始化、启动、构建、登录、素材生成和测试脚本
+- `docs/`：补充资料，包含 [`docs/SEO-TDK.md`](docs/SEO-TDK.md) 的 TDK 规范表
 - `downloads/`：下载任务产物，默认不提交
 - `summaries/`：总结任务产物，默认不提交
 
@@ -125,6 +131,70 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Serve
 
 生产模式访问 `http://127.0.0.1:8000`。后端会在模块导入时判断 `frontend/dist` 是否存在，因此修改前端后必须先重新构建，再重启后端；否则后端只会返回“前端尚未构建”的提示。
 
+`build.ps1` 在 `vite build` 之后会自动执行 SSR 构建与预渲染，为每个静态路由生成带独立 TDK 的 HTML，并产出 `robots.txt` 与 `sitemap.xml`。脚本结束前会校验这些产物是否齐全。
+
+## SEO 与 GEO 优化
+
+站点的标题、描述、关键词、canonical 和结构化数据统一由 [`frontend/src/lib/seo.ts`](frontend/src/lib/seo.ts) 定义，被三处共用：构建期预渲染、客户端路由切换时的标签同步，以及 TDK 规范文档。**修改任何页面文案只需改这一个文件。**
+
+面向生成式引擎优化（GEO）的产品事实和机器可读内容统一由 [`frontend/src/lib/geo.ts`](frontend/src/lib/geo.ts) 定义。完整构建会额外生成根目录的 `llms.txt` 和 `llms-full.txt`，其中包含产品定义、已上线能力、平台条件、明确限制、教程和常见问题入口；这些文件是补充索引，不替代公开 HTML 页面，也不保证任何 AI 平台必然引用。
+
+公开内容默认由 `robots.txt` 允许搜索引擎和 AI 抓取器访问，只屏蔽 `/api/`、`/summary/` 和历史 `/tasks` 路径。正式部署前必须配置真实域名，否则 canonical、sitemap、Open Graph 和机器可读文件中的绝对地址仍是占位地址。
+
+### 配置正式域名
+
+`SITE_URL` 决定 canonical、`og:url` 与 sitemap 中的绝对地址。项目默认使用占位地址 `https://vidgrab.example.com`，**上线前必须改成真实域名**，否则这些绝对地址指向一个不存在的站点。
+
+两种设置方式，任选其一：
+
+```powershell
+# 方式一：临时环境变量，只对本次构建生效
+$env:VITE_SITE_URL = "https://你的域名"
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+```
+
+```dotenv
+# 方式二：写进项目根目录的 .env，之后每次构建都会生效
+VITE_SITE_URL=https://你的域名
+```
+
+Vite 只把 `VITE_` 开头的变量注入前端代码，其它变量（例如 `VIDGRAB_DASHSCOPE_API_KEY`）不会被带进浏览器产物，因此共用同一个 `.env` 是安全的。
+
+修改后必须重新构建，因为域名是在构建期写进 HTML 的，不是运行时读取。
+
+### 构建产物
+
+预渲染会在 `frontend/dist/` 下生成：
+
+- 16 份路由 HTML：`index.html`、`features/`、`about/`、`guide/`、`guide/<slug>/`、`faq/`、`plans/`、`privacy/`、`terms/`，以及 `home/`、`download/` 和 noindex 的 `summary/`
+- `llms.txt`：产品事实、平台条件、明确边界和公开页面索引
+- `llms-full.txt`：产品说明、教程和常见问题的完整纯文本汇总
+- `robots.txt`：允许抓取页面资源，禁止 `/api/`、`/summary/`、`/tasks`
+- `sitemap.xml`：只收录规范页
+- `favicon.svg`、`favicon.ico`、`apple-touch-icon.png`、`og-cover.png`
+
+预渲染的意义是让不支持 JavaScript 的搜索引擎（例如百度）也能在 HTML 源码里读到完整正文，而不仅是空挂载点。
+
+### 重复内容处理
+
+`/`、`/home`、`/download` 渲染的是同一个页面。三者的 canonical 都指向 `/`，sitemap 只收录 `/`，避免自我竞争。`/summary/<任务ID>` 属于用户私有结果页，带 `noindex, nofollow` 与 `X-Robots-Tag` 响应头。
+
+### 新增教程页
+
+在 [`frontend/src/lib/guides.ts`](frontend/src/lib/guides.ts) 的 `GUIDES` 数组中增加一项即可：路由、TDK、`Article` 结构化数据和 sitemap 条目会一起自动派生。教程列表页的分组需要在 `GUIDE_GROUPS` 中把新的 slug 加进去才会显示。
+
+### 重新生成图标素材
+
+```powershell
+.venv\Scripts\python.exe scripts/seo_assets.py
+```
+
+脚本依赖 Pillow，只在本机生成时临时需要，产物是提交到版本库的静态文件，因此不写入 `requirements.txt`。色值取自 `frontend/src/styles/theme.css`，改主题色时需要同步脚本顶部的常量。
+
+### 上线后需要手动完成
+
+自动化只能覆盖标记与结构，以下步骤必须在有正式域名后人工执行：把 `sitemap.xml` 提交到 Google Search Console、百度搜索资源平台、Bing Webmaster Tools 和 360、搜狗；用 Google Rich Results Test 验证结构化数据；用 PageSpeed Insights 检查 Core Web Vitals；配置 HTTPS 与 301 重定向。完整清单见 [`docs/SEO-TDK.md`](docs/SEO-TDK.md) 第六节。
+
 ## 任务产物和恢复
 
 下载与总结使用同一套任务引擎，但产物分开保存：
@@ -165,8 +235,10 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Serve
 ```powershell
 cd frontend
 npm run typecheck
-npm run build
+npm run build:all
 ```
+
+`build:all` 会依次执行客户端构建、SSR 构建和预渲染。只验证界面样式时可以单独用 `npm run build`。
 
 ### 真实平台验证
 

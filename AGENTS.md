@@ -1,4 +1,4 @@
-# VidGrab AI 协作入口
+# SaveFast AI 协作入口
 
 > 项目概览、运行方式和开发规范见 [`README.md`](README.md)。
 > 当前进度和待办见 [`TODO.md`](TODO.md)。
@@ -7,7 +7,7 @@
 
 ## 项目定位
 
-VidGrab 是基于 `yt-dlp` 的本地视频下载与 AI 解读工具：
+SaveFast 是基于 `yt-dlp` 的本地视频下载与 AI 解读工具：
 
 - 解析链接、选择清晰度、下载视频和音频。
 - B站、YouTube 等平台字幕可导出或内嵌到视频。
@@ -36,12 +36,26 @@ VidGrab 是基于 `yt-dlp` 的本地视频下载与 AI 解读工具：
 - `frontend/src/components/jobs/JobsPanel.tsx`：任务列表、筛选、刷新、SSE 实时状态和任务操作面板，嵌入「使用」页的任务中心 Tab。
 - `frontend/src/components/summary/AiInsightPanel.tsx`：四个 AI 解读 Tab 的共用面板。
 - `frontend/src/components/summary/MindmapCanvas.tsx`：思维导图缩放、拖动、全屏和导出。
+- `frontend/src/components/layout/SeoManager.tsx`：路由切换时同步 title 与 meta 的无渲染组件。
 - `frontend/src/views/HomeView.tsx`：带宣传语的统一使用主界面，包含解析入口、解析下载/任务中心 Tab 和工作流说明；`/`、`/download`、`/home` 共用。
+- `frontend/src/views/AboutView.tsx`：公开产品说明页，集中说明产品定位、能力、平台条件、数据处理和明确边界。
 - `frontend/src/views/DownloadView.tsx`：旧版独立使用页实现，当前路由已由 `HomeView` 统一承载。
-- `frontend/src/views/FaqView.tsx`：按当前实际能力编写的常见问题页面，桌面端采用两列卡片。
+- `frontend/src/views/FaqView.tsx`：常见问题页，数据来自 `lib/faqs.ts`，桌面端采用两列卡片。
+- `frontend/src/views/GuideView.tsx`：教程中心与教程详情页，包含面包屑、相关教程和侧栏内链。
+- `frontend/src/views/PrivacyView.tsx`：隐私政策页，说明本地存储与模型调用范围。
+- `frontend/src/views/TermsView.tsx`：使用条款页，说明版权责任与能力边界。
 - `frontend/src/views/SummaryView.tsx`：独立总结结果页和失败重试入口。
+- `frontend/src/views/SummaryIndexView.tsx`：`/summary` 不带任务 ID 时的指引页。
 - `frontend/src/lib/api.ts`：API 客户端。
 - `frontend/src/lib/types.ts`：前端 API 类型，与后端模型同步。
+- `frontend/src/lib/seo.ts`：全站 TDK、canonical、结构化数据和 sitemap 的唯一真源。
+- `frontend/src/lib/geo.ts`：产品事实、平台边界与 `llms.txt`/`llms-full.txt` 的机器可读内容唯一真源。
+- `frontend/src/lib/useSeo.ts`：客户端路由切换时的 SEO 标签同步。
+- `frontend/src/lib/guides.ts`：教程正文数据，教程路由与 TDK 由此派生。
+- `frontend/src/lib/faqs.ts`：常见问题数据，页面与 FAQPage 结构化数据共用。
+- `frontend/src/entry-server.tsx`：预渲染入口，用 `StaticRouter` 渲染指定路径。
+- `frontend/scripts/prerender.mjs`：生成各路由 HTML、robots.txt 与 sitemap.xml。
+- `frontend/vite.ssr.config.ts`：SSR 构建配置，产物为 `dist-ssr/entry-server.js`。
 - `frontend/src/lib/useJobStream.ts`：SSE 和轮询状态订阅。
 - `frontend/src/lib/subtitleExport.ts`：字幕导出。
 - `frontend/src/styles/theme.css`：唯一的前端主题颜色入口。
@@ -50,7 +64,8 @@ VidGrab 是基于 `yt-dlp` 的本地视频下载与 AI 解读工具：
 
 - `scripts/setup.ps1`：初始化虚拟环境、后端依赖、媒体工具和前端依赖。
 - `scripts/dev.ps1`：开发模式启动后端和 Vite。
-- `scripts/build.ps1`：前端类型检查、生产构建和单端口启动。
+- `scripts/build.ps1`：前端类型检查、生产构建、SSR 预渲染和单端口启动。
+- `scripts/seo_assets.py`：生成站点图标与社交分享图，需要临时安装 Pillow。
 - `scripts/bilibili_login.py`：B站扫码登录辅助工具。
 - `scripts/` 下的 `*_test.py`：离线回归、模拟冒烟和真实平台验证脚本，执行前先查看脚本顶部说明。
 
@@ -71,6 +86,10 @@ VidGrab 是基于 `yt-dlp` 的本地视频下载与 AI 解读工具：
 13. 不要把当前未实现的能力写成已完成：思维导图当前支持缩放、拖动、全屏和 PNG/SVG 导出，但没有节点展开/折叠；用户注册、限流、配额、支付和字幕翻译仍未完成。
 14. 修改后端后必须确认 `8000` 端口运行的是最新项目进程，并检查 `/openapi.json`；如果改动了前端生产资源，还要先重新构建 `frontend/dist` 再重启后端。
 15. 所有新增回答、注释、日志和面向用户的错误说明使用简体中文；环境变量名、API 路径、命令和代码标识符按实际名称保留。
+16. SEO 文案（标题、描述、关键词、canonical、结构化数据）统一在 `frontend/src/lib/seo.ts` 维护，不要在组件或 `frontend/index.html` 里各写一份。教程正文写在 `frontend/src/lib/guides.ts`，常见问题写在 `frontend/src/lib/faqs.ts`。
+17. `FAQPage` 结构化数据必须与页面上真实渲染的问答一致，两者都取自 `lib/faqs.ts`。不要把没有真实数据的 `AggregateRating`、`Review` 或虚构作者信息写进结构化数据。
+18. 改动前端后需要走完整构建流程（`scripts/build.ps1` 或 `npm run build:all`），否则预渲染产物的 TDK 会与源码不一致。预渲染失败时后端只会返回旧的 `dist`。
+19. `/summary/<任务ID>` 是用户私有结果页，必须保持 `noindex`；`/`、`/home`、`/download` 的 canonical 都指向 `/`，不要给别名页写自指 canonical。
 
 ## 常用命令
 
@@ -80,7 +99,7 @@ powershell -ExecutionPolicy Bypass -File scripts/dev.ps1
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 .venv\Scripts\python.exe scripts/regression_test.py
 .venv\Scripts\python.exe scripts/summary_smoke_test.py
-cd frontend; npm run typecheck; npm run build
+cd frontend; npm run typecheck; npm run build:all
 ```
 
 后端修改后的最低检查建议：

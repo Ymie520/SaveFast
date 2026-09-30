@@ -1,4 +1,4 @@
-# VidGrab - 后端依赖
+# SaveFast - 后端依赖
 # Python 3.12 (不要用 Anaconda 的 3.14, 见 `README.md`)
 # 版本号均为 2026-09-28 从 PyPI 实际查询确认, 非凭记忆书写
 

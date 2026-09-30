@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     )
 
     # --- 基本信息 ---
-    app_name: str = "VidGrab"
+    app_name: str = "SaveFast"
     version: str = "0.1.0"
 
     # --- 路径 ---

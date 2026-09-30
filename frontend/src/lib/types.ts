@@ -1,5 +1,5 @@
 /**
- * VidGrab 类型定义。
+ * SaveFast 类型定义。
  *
  * 与 backend/models.py 的 Pydantic 模型一一对应，
  * 改动 API 契约时两边要同步。

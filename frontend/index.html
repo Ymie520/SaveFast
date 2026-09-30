@@ -3,9 +3,33 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="VidGrab — 粘贴一个链接，把全网视频存到本地。支持 1000+ 平台，可选清晰度与字幕，实时进度。" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="format-detection" content="telephone=no" />
+
+    <!--
+      页面级 SEO 标签区。
+
+      开始与结束标记之间的内容会在构建期被 frontend/scripts/prerender.mjs
+      替换成当前路由专属的 TDK、canonical、OG、Twitter Card 和 JSON-LD。
+      这里保留的是开发模式（未预渲染）下的兜底值，与首页 TDK 保持一致。
+      修改文案请改 frontend/src/lib/seo.ts，不要只改这里。
+    -->
+    <!--seo-head-start-->
+    <title>视频下载与AI总结工具 - SaveFast | B站 YouTube 抖音一键解析</title>
+    <meta
+      name="description"
+      content="SaveFast 是基于 yt-dlp 的视频下载与 AI 解读工具：粘贴链接即可解析 B站、YouTube、抖音、TikTok 视频，选择清晰度下载视频或纯音频，导出或内嵌平台字幕，并基于字幕生成摘要、章节、思维导图和 AI 问答。当前无需注册，生成 AI 解读时仅发送字幕文本。"
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="describedby" href="/llms.txt" />
+    <!--seo-head-end-->
+
     <meta name="theme-color" content="#f4f7fb" />
-    <title>VidGrab — 粘贴链接，存好全网视频</title>
+
+    <!-- 站点图标与社交分享图。分享图尺寸 1200x630，绝对地址由预渲染补齐。 -->
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
     <!--
       防 FOUC：首屏渲染前就把页面底色铺上，避免浅色主题下先闪一帧白屏。

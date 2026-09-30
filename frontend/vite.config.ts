@@ -4,8 +4,15 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+/** 项目根目录，用于读取统一的 .env（Vite 默认只读 frontend/.env） */
+const projectRoot = fileURLToPath(new URL('..', import.meta.url))
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+
+  // 让 VITE_ 变量能从项目根目录的 .env 读取，与后端配置保持同一个文件。
+  // Vite 只把 VITE_ 前缀的变量暴露给前端代码，.env 中的其它密钥不会被注入。
+  envDir: projectRoot,
 
   resolve: {
     alias: {

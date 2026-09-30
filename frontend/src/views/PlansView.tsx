@@ -14,7 +14,7 @@ export function PlansView() {
         <div>
           <p className="text-sm font-semibold text-brand">定价</p>
           <h1 className="mt-2 max-w-2xl text-3xl font-bold leading-tight text-primary sm:text-4xl">让每一次视频处理，都更接近你的工作方式</h1>
-          <p className="mt-3 max-w-2xl text-base leading-relaxed text-secondary">当前下载、字幕内嵌、任务中心和已上线 AI 解读能力对所有人开放。Plus 与 Pro 是后续能力预览，暂未接入账号、支付或真实额度。</p>
+          <p className="mt-3 max-w-2xl text-base leading-relaxed text-secondary">当前下载、字幕内嵌、任务中心和已上线 AI 解读能力对所有人开放，工具本身无需注册且不收取使用费用。AI 解读所需的大模型接口费用与额度由所选服务商决定；Plus 与 Pro 是后续能力预览，暂未接入账号、支付或真实额度。</p>
         </div>
         <div className="border-l-2 border-brand/30 pl-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-primary"><ShieldCheck className="size-4 text-success" />先免费试用</div>

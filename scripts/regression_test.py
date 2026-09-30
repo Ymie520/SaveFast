@@ -1,4 +1,4 @@
-"""VidGrab 后端无额外依赖回归测试。
+"""SaveFast 后端无额外依赖回归测试。
 
 用法：
     .venv/Scripts/python.exe scripts/regression_test.py

@@ -152,6 +152,21 @@ app.include_router(summaries_router.router, prefix="/api")
 
 _dist: Path = settings.frontend_dist
 
+
+def _private_headers(full_path: str) -> dict[str, str] | None:
+    """给用户私有页面附加 noindex 响应头。
+
+    `/summary/<任务ID>` 的内容取决于具体任务，属于私有数据，不应该被搜索引擎收录。
+    预渲染出来的 `dist/summary/index.html` 已经带 noindex meta，这里再加一层响应头，
+    是为了覆盖「直接访问某个具体任务地址」这种情况。
+
+    返回 None 表示普通页面，不加任何额外响应头。
+    """
+    if full_path == "summary" or full_path.startswith("summary/"):
+        return {"X-Robots-Tag": "noindex, nofollow"}
+    return None
+
+
 if _dist.is_dir():
     # 静态资源（js/css/图片）走 StaticFiles，带缓存头
     app.mount(
@@ -162,18 +177,40 @@ if _dist.is_dir():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa_fallback(full_path: str, request: Request):
-        """SPA fallback：非 /api 路径统一返回 index.html，交给前端路由处理。"""
+        """SPA fallback：非 /api 路径统一返回对应页面的 HTML，交给前端路由处理。
+
+        构建期预渲染会为每个静态路由生成 `<路由>/index.html`
+        （见 `frontend/scripts/prerender.mjs`），因此这里优先返回
+        与路径对应的那份 HTML，保证搜索引擎拿到的是该页面专属的 TDK 与正文。
+        预渲染产物不存在时（例如尚未重构的旧构建）才退回根 index.html。
+        """
         # 未匹配的 /api 请求应返回 JSON 404，而不是 index.html
         if full_path.startswith("api/"):
             return JSONResponse({"detail": "接口不存在"}, status_code=404)
 
+        # 1. 命中真实文件（favicon.ico、robots.txt、sitemap.xml、og-cover.png 等）
         candidate = _dist / full_path
         if full_path and candidate.is_file():
             return FileResponse(candidate)
 
+        # 2. 命中目录，返回该目录下的 index.html（/features -> dist/features/index.html）
+        if full_path and candidate.is_dir():
+            directory_index = candidate / "index.html"
+            if directory_index.is_file():
+                return FileResponse(directory_index, headers=_private_headers(full_path))
+
+        # 3. 具体结果页没有逐任务 HTML，但必须返回 noindex 的 summary 占位页，
+        # 不能把首页的 index, follow 元数据误发给不执行 JavaScript 的爬虫。
+        if full_path == "summary" or full_path.startswith("summary/"):
+            private_index = _dist / "summary" / "index.html"
+            if private_index.is_file():
+                return FileResponse(private_index, headers=_private_headers(full_path))
+
+        # 4. 其它未知路径兜底返回根 index.html。
+        # 带任务 ID 的结果页已在上面单独处理。
         index = _dist / "index.html"
         if index.is_file():
-            return FileResponse(index)
+            return FileResponse(index, headers=_private_headers(full_path))
         return JSONResponse(
             {"detail": "前端尚未构建，请运行 scripts/build.ps1"},
             status_code=503,

@@ -1,4 +1,4 @@
-﻿# VidGrab 开发模式启动脚本
+﻿# SaveFast 开发模式启动脚本
 #
 # 同时启动两个进程：
 #   - 后端 FastAPI + uvicorn，监听 127.0.0.1:8000，开启 --reload
@@ -89,7 +89,7 @@ function Start-Frontend {
     return $proc
 }
 
-Write-Host "VidGrab 开发模式" -ForegroundColor Magenta
+Write-Host "SaveFast 开发模式" -ForegroundColor Magenta
 Write-Host "项目根目录：$ProjectRoot"
 
 try {

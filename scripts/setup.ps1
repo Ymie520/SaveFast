@@ -1,4 +1,4 @@
-﻿# VidGrab 初始化脚本
+﻿# SaveFast 初始化脚本
 #
 # 做四件事（全部幂等，可重复执行）：
 #   1. 用 Python 3.12 建独立 venv（不要用 Anaconda 的 3.14，见 `README.md`中的相关约束 1 条）
@@ -42,7 +42,7 @@ function Write-Warn {
     Write-Host "    [!] $Message" -ForegroundColor Yellow
 }
 
-Write-Host "VidGrab 环境初始化" -ForegroundColor Magenta
+Write-Host "SaveFast 环境初始化" -ForegroundColor Magenta
 Write-Host "项目根目录：$ProjectRoot"
 
 # --------------------------------------------------------------------------
