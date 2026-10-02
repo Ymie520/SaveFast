@@ -18,10 +18,14 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { SeoManager } from '@/components/layout/SeoManager'
 import { AboutView } from '@/views/AboutView'
+import { AuthView } from '@/views/AuthView'
+import { AccountView } from '@/views/AccountView'
+import { AdminView } from '@/views/AdminView'
 import { ToastProvider } from '@/components/ui/Toast'
 import { FaqView } from '@/views/FaqView'
 import { FeaturesView } from '@/views/FeaturesView'
 import { GuideDetailView, GuideIndexView } from '@/views/GuideView'
+import { BillingResultView } from '@/views/BillingResultView'
 import { HomeView } from '@/views/HomeView'
 import { PlansView } from '@/views/PlansView'
 import { PrivacyView } from '@/views/PrivacyView'
@@ -47,6 +51,15 @@ export function AppRoutes() {
         <Route path="/guide" element={<GuideIndexView />} />
         <Route path="/guide/:slug" element={<GuideDetailView />} />
         <Route path="/plans" element={<PlansView />} />
+        <Route path="/login" element={<AuthView />} />
+        <Route path="/register" element={<AuthView />} />
+        <Route path="/forgot-password" element={<AuthView />} />
+        <Route path="/reset-password" element={<AuthView />} />
+        <Route path="/verify-email" element={<AuthView />} />
+        <Route path="/account" element={<AccountView />} />
+        <Route path="/admin" element={<AdminView />} />
+        <Route path="/billing/success" element={<BillingResultView />} />
+        <Route path="/billing/cancel" element={<BillingResultView cancelled />} />
         <Route path="/download" element={<HomeView />} />
         <Route path="/faq" element={<FaqView />} />
         <Route path="/privacy" element={<PrivacyView />} />

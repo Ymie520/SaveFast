@@ -23,8 +23,8 @@ export const PRODUCT_PROFILE = {
     '适合需要保存视频、提取字幕、整理课程或访谈重点，以及在下载后继续检索视频内容的个人用户。',
   maintainer: 'SaveFast 产品团队',
   lastReviewed: '2026-09-30',
-  status: '当前是本机自用部署，工具本身不收取使用费用，无需注册；账号、支付和真实套餐额度尚未接入。',
-  modelCost: 'AI 解读需要配置大模型接口密钥，模型调用费用与额度由所选服务商决定，工具免费不代表模型接口免费。',
+  status: '当前支持账号登录、任务归属隔离、每日功能次数和人民币一次性会员购买。',
+  modelCost: '当前支持账号登录和按北京时间刷新的每日功能次数。',
   capabilities: [
     '解析视频链接并选择可用清晰度。',
     '下载完整视频，或提取 MP3、M4A 纯音频。',
@@ -47,8 +47,8 @@ export const PRODUCT_PROFILE = {
     },
     {
       name: 'YouTube',
-      support: '支持通用视频解析、清晰度选择、音频提取和平台字幕处理。',
-      conditions: '解析需要 Node.js 22 以上或 Deno 2.3 以上作为 JavaScript runtime，并且需要可访问目标站点。',
+      support: '通过 yt-dlp 的通用解析能力尝试视频解析、清晰度选择、音频提取和平台字幕处理。',
+      conditions: '实际结果取决于目标站点当前规则、网络和访问限制；项目不保证所有链接都能解析。',
     },
     {
       name: '抖音',
@@ -66,13 +66,13 @@ export const PRODUCT_PROFILE = {
     '完整字幕会保存并可查看、搜索、导出；送入模型的文本可能受 SUMMARY_MAX_CHARS 限制。',
     '下载文件和任务记录保存在运行服务的机器上；生成 AI 解读时，字幕文本会发送给用户配置的大模型接口，视频和音频文件不会上传。',
     '不包含绕过平台风控、破解会员限制或规避版权限制的实现，用户只能保存自己有权处理的内容。',
-    '批量处理、字幕翻译、用户注册、登录、限流、配额、支付和真实会员套餐仍未实现。',
+    '批量处理、字幕翻译、限流与支付退款管理后台仍未实现。',
   ],
   runtime: [
     '后端使用 Python 3.12、FastAPI 和 Pydantic。',
     '下载使用 yt-dlp，视频处理要求 ffmpeg 与 ffprobe 同时可用。',
     'AI 解读使用用户配置的 OpenAI 兼容大模型接口。',
-    'YouTube 需要 Node.js 22 以上或 Deno 2.3 以上；抖音解析需要 Edge 或 Chrome 浏览器会话。',
+    'YouTube 使用 yt-dlp 的通用解析能力；抖音解析需要 Edge 或 Chrome 浏览器会话。',
   ],
 } as const
 
@@ -86,7 +86,7 @@ const PUBLIC_LINKS: GeoLink[] = [
   { title: '产品说明', path: '/about', description: 'SaveFast 的定义、能力、平台范围、数据处理方式和明确边界。' },
   { title: '教程中心', path: '/guide', description: '按平台和任务组织的完整操作教程。' },
   { title: 'B站下载教程', path: '/guide/bilibili-download', description: 'B站视频下载、CC/AI 字幕选择、字幕内嵌与导出。' },
-  { title: 'YouTube 下载教程', path: '/guide/youtube-download', description: 'YouTube 解析环境、多语言字幕轨道和下载步骤。' },
+  { title: 'YouTube 下载教程', path: '/guide/youtube-download', description: 'YouTube 通用解析、多语言字幕轨道和下载步骤。' },
   { title: '视频 AI 总结教程', path: '/guide/video-ai-summary', description: '从平台字幕生成摘要、章节、思维导图和问答。' },
   { title: '抖音下载与字幕限制', path: '/guide/douyin-download', description: '抖音浏览器会话要求和没有平台字幕时的处理边界。' },
   { title: '字幕格式教程', path: '/guide/subtitle-export', description: 'SRT、VTT、TXT 的使用场景和完整字幕导出说明。' },

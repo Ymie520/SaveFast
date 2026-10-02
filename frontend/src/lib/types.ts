@@ -5,7 +5,115 @@
  * 改动 API 契约时两边要同步。
  */
 
-/** 任务状态机：queued → downloading → postprocessing → finished，任意进行中状态都可能转 error/cancelled */
+export interface RegisterRequest {
+  username: string
+  email: string
+  password: string
+  password_confirm: string
+}
+
+export interface LoginRequest {
+  identifier: string
+  password: string
+}
+export interface PublicUser {
+  id: string
+  username: string
+  email: string
+  role: 'user' | 'admin'
+  email_verified: boolean
+  created_at: string
+}
+
+
+export interface CurrentUserResponse {
+  user: PublicUser
+}
+
+export interface AuthMessageResponse {
+  message: string
+}
+
+export interface PlanInfo {
+  id: 'plus' | 'pro'
+  name: string
+  amount: number
+  currency: string
+  membership_days: number
+  daily_limits: Record<'parse' | 'download' | 'summary' | 'mindmap' | 'qa', number>
+  available: boolean
+}
+
+export interface UsageItem {
+  used: number
+  reserved: number
+  limit: number
+  remaining: number
+}
+
+export interface EntitlementResponse {
+  plan: 'free' | 'plus' | 'pro'
+  starts_at: string
+  expires_at: string | null
+  usage_date: string
+  usage: Record<'parse' | 'download' | 'summary' | 'mindmap' | 'qa', UsageItem>
+}
+
+export interface PublicPurchase {
+  plan: 'plus' | 'pro'
+  status: 'success' | 'failed' | 'refunded'
+  created_at: string
+  paid_at: string | null
+  refund_status: 'none' | 'partial' | 'full'
+}
+
+export interface BillingMeResponse {
+  entitlement: EntitlementResponse
+  purchases: PublicPurchase[]
+}
+
+export interface AdminSession {
+  id: string
+  username: string
+  email: string
+  role: 'user' | 'admin'
+  email_verified: boolean
+  last_login_at: string | null
+  active_session_count: number
+  latest_session_at: string | null
+}
+
+export interface AdminUser {
+  id: string
+  username: string
+  email: string
+  role: 'user' | 'admin'
+  email_verified: boolean
+  disabled_at: string | null
+  password_reset_required: boolean
+  created_at: string
+  last_login_at: string | null
+  entitlement: EntitlementResponse
+  purchases: Array<Record<string, unknown>>
+}
+
+export interface AdminOverview {
+  users: AdminUser[]
+  active_sessions: AdminSession[]
+}
+
+export interface CheckoutResponse {
+  checkout_url: string
+  purchase_id: string
+}
+
+export interface BillingStatusResponse {
+  purchase_id: string | null
+  status: string
+  entitlement: EntitlementResponse | null
+}
+
+
 export type JobStatus =
   | 'queued'
   | 'downloading'
@@ -85,6 +193,7 @@ export interface SummaryCreateRequest {
   platform?: string | null
   duration?: number | null
   uploader?: string | null
+  request_key?: string | null
   webpage_url?: string | null
 }
 
@@ -261,4 +370,5 @@ export interface JobCreateRequest {
   /** 要把哪一条字幕轨内嵌进视频；为空表示不内嵌 */
   subtitle_language?: string | null
   subtitle_is_auto?: boolean
+  request_key?: string | null
 }

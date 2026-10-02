@@ -24,7 +24,7 @@ const SECTIONS: PolicySection[] = [
     heading: '数据保存在哪里',
     paragraphs: [
       'SaveFast 当前定位是本机自用工具，服务运行在你自己的机器上。下载产物写入 downloads 目录，任务记录与 AI 解读结果写入 summaries 目录，两者都按任务 ID 分开存放。',
-      '这些文件不会自动上传到任何第三方服务器。删除任务时对应的产物也会一并删除；已完成、失败或取消的任务默认保留 24 小时，之后由后台定时清理。',
+      '账号、会话和购买记录保存在本机 SQLite 数据库中。登录使用 HttpOnly 会话 Cookie；支付页面由 Stripe 托管，本站不接触完整银行卡信息。Stripe 只会收到创建支付所需的订单与邮箱信息，支付结果通过签名 Webhook 返回本机服务。',
     ],
   },
   {

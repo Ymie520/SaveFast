@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import tempfile
+import shutil
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -23,11 +25,21 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from fastapi import HTTPException  # noqa: E402
 
+from backend import auth, billing_store, database
 from backend import jobs as jobs_module  # noqa: E402
 from backend import ytdlp_service  # noqa: E402
 from backend.config import settings  # noqa: E402
 from backend.models import JobKind, JobStatus, SummaryRequest  # noqa: E402
 from backend.routers import summaries as summaries_router  # noqa: E402
+
+class FakeRequest:
+    def __init__(self, token: str) -> None:
+        self.cookies = {settings.session_cookie_name: token}
+        self.headers = {}
+        self.client = type("Client", (), {"host": "127.0.0.1"})()
+
+
+TEST_REQUEST: FakeRequest
 
 failures: list[str] = []
 checks = 0
@@ -163,7 +175,7 @@ def test_happy_path() -> None:
         duration=FAKE_DURATION,
         uploader="测试作者",
     )
-    created = asyncio.run(summaries_router.create_summary(request))
+    created = asyncio.run(summaries_router.create_summary(request, TEST_REQUEST))
     job = jobs_module.registry.get(created.job_id)
     check(job is not None, "任务已创建")
     check(job.kind is JobKind.SUMMARY, "任务类型为 summary")
@@ -175,7 +187,7 @@ def test_happy_path() -> None:
     check(snapshot.stage is None, "终态不残留阶段文案")
     check(snapshot.progress == 100.0, "终态进度为 100")
 
-    result = asyncio.run(summaries_router.get_summary(created.job_id))
+    result = asyncio.run(summaries_router.get_summary(created.job_id, TEST_REQUEST))
     check(result.tldr.startswith("这个视频讲了三件事"), "拿到一句话结论")
     check(result.overview.startswith("## 背景"), "拿到结构化摘要")
     check(result.tags == ["方法论", "效率", "实践"], "拿到主题标签")
@@ -220,7 +232,7 @@ def test_happy_path() -> None:
 def test_markdown_export() -> None:
     print("\n二、Markdown 导出")
     job = _last_finished_job()
-    response = asyncio.run(summaries_router.export_summary_markdown(job.id))
+    response = asyncio.run(summaries_router.export_summary_markdown(job.id, TEST_REQUEST))
     body = response.body.decode("utf-8")
     check("# 测试视频标题" in body, "含标题")
     check("一句话结论" in body, "含结论小节")
@@ -285,7 +297,7 @@ def test_failure_paths() -> None:
     llm_status["code"] = 401
     try:
         created = asyncio.run(
-            summaries_router.create_summary(SummaryRequest(url="https://example.com/video/2"))
+            summaries_router.create_summary(SummaryRequest(url="https://example.com/video/2"), TEST_REQUEST)
         )
         job = jobs_module.registry.get(created.job_id)
         wait_terminal(job)
@@ -295,7 +307,7 @@ def test_failure_paths() -> None:
         check(snapshot.stage is None, "失败后不残留阶段文案")
 
         try:
-            asyncio.run(summaries_router.get_summary(created.job_id))
+            asyncio.run(summaries_router.get_summary(created.job_id, TEST_REQUEST))
             check(False, "失败任务读取结果应报错")
         except HTTPException as exc:
             check(exc.status_code == 409, f"读取失败任务返回 409（实际 {exc.status_code}）")
@@ -312,7 +324,8 @@ def test_failure_paths() -> None:
     try:
         created = asyncio.run(
             summaries_router.create_summary(
-                SummaryRequest(url="https://www.bilibili.com/video/BV1xx", platform="BiliBili")
+                SummaryRequest(url="https://www.bilibili.com/video/BV1xx", platform="BiliBili"),
+                TEST_REQUEST,
             )
         )
         job = jobs_module.registry.get(created.job_id)
@@ -339,7 +352,7 @@ def test_cancel() -> None:
     _LLMHandler.do_POST = slow_post
     try:
         created = asyncio.run(
-            summaries_router.create_summary(SummaryRequest(url="https://example.com/video/3"))
+            summaries_router.create_summary(SummaryRequest(url="https://example.com/video/3"), TEST_REQUEST)
         )
         job = jobs_module.registry.get(created.job_id)
         # 等到进入调模型阶段再取消
@@ -360,7 +373,7 @@ def test_cancel() -> None:
 def test_delete_and_reload() -> None:
     print("\n七、删除与重启恢复")
     created = asyncio.run(
-        summaries_router.create_summary(SummaryRequest(url="https://example.com/video/4"))
+        summaries_router.create_summary(SummaryRequest(url="https://example.com/video/4"), TEST_REQUEST)
     )
     job = jobs_module.registry.get(created.job_id)
     wait_terminal(job)
@@ -388,7 +401,7 @@ def test_delete_and_reload() -> None:
 def test_registry_isolated_for_summaries() -> None:
     print("\n八、与下载任务共存")
     created = asyncio.run(
-        summaries_router.create_summary(SummaryRequest(url="https://example.com/video/5"))
+        summaries_router.create_summary(SummaryRequest(url="https://example.com/video/5"), TEST_REQUEST)
     )
     job = jobs_module.registry.get(created.job_id)
     wait_terminal(job)
@@ -415,7 +428,18 @@ def _remember(job) -> None:
 
 
 def main() -> int:
+    global TEST_REQUEST
     print("AI 视频总结端到端冒烟测试（本地假模型 + 假字幕，无需联网）")
+
+    old_database = settings.database_path
+    temp_database_dir = Path(tempfile.mkdtemp(prefix="savefast-summary-test-"))
+    settings.database_path = temp_database_dir / "summary.sqlite3"
+    database.init_db()
+    database.create_user(user_id="summary-smoke-user", email="summary-smoke@example.com", password_hash=auth.hash_password("summary-password"))
+    billing_store.create_purchase(purchase_id="summary-smoke-purchase", user_id="summary-smoke-user", plan="pro", amount=4900, currency="cny", checkout_attempt_id="summary-smoke-attempt", idempotency_key="summary-smoke-idem")
+    billing_store.fulfill_purchase("summary-smoke-purchase", session_id="summary-smoke-session", payment_intent_id="summary-smoke-payment")
+    token, _ = auth.create_session("summary-smoke-user")
+    TEST_REQUEST = FakeRequest(token)
 
     server = HTTPServer(("127.0.0.1", 0), _LLMHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -444,6 +468,8 @@ def main() -> int:
         settings.dashscope_api_key = original_key
         ytdlp_service.extract_best_subtitle = original_extract
         server.shutdown()
+        settings.database_path = old_database
+        shutil.rmtree(temp_database_dir, ignore_errors=True)
 
     print(f"\n共 {checks} 项检查，失败 {len(failures)} 项")
     if failures:

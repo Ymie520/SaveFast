@@ -268,9 +268,9 @@ def test_timestamp() -> None:
 
 def test_real_fixture() -> None:
     print("\n五、真实字幕样例")
-    fixture = FIXTURES / "youtube_auto_en.vtt"
+    fixture = FIXTURES / "auto_en.vtt"
     if not fixture.is_file():
-        print("  [跳过] 未找到样例文件 scripts/fixtures/youtube_auto_en.vtt")
+        print("  [跳过] 未找到样例文件 scripts/fixtures/auto_en.vtt")
         return
 
     content = fixture.read_text(encoding="utf-8")

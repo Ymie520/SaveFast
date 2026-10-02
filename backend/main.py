@@ -29,6 +29,9 @@ from .models import HealthResponse
 from .routers import jobs as jobs_router
 from .routers import parse as parse_router
 from .routers import summaries as summaries_router
+from .routers import auth as auth_router
+from .routers import billing as billing_router
+from .routers import admin as admin_router
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -62,6 +65,11 @@ async def lifespan(app: FastAPI):
         logger.error("请运行：powershell -ExecutionPolicy Bypass -File scripts/setup.ps1")
         logger.error("=" * 70)
 
+    # 初始化账号、会话和认证令牌数据库；任务产物仍由任务注册表单独管理。
+    from .database import cleanup_expired_auth_data, init_db
+
+    init_db()
+    cleanup_expired_auth_data()
     registry.startup()
     cleanup_task = asyncio.create_task(_periodic_cleanup())
 
@@ -144,6 +152,9 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 app.include_router(parse_router.router, prefix="/api")
 app.include_router(jobs_router.router, prefix="/api")
 app.include_router(summaries_router.router, prefix="/api")
+app.include_router(auth_router.router, prefix="/api")
+app.include_router(billing_router.router, prefix="/api")
+app.include_router(admin_router.router, prefix="/api")
 
 
 # --------------------------------------------------------------------------

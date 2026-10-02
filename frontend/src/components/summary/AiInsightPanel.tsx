@@ -197,7 +197,6 @@ export function AiInsightPanel({
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
         <Sparkles className="size-4 text-brand" />
         <h3 className="text-sm font-medium text-primary">AI 解读</h3>
-        {result && <Badge tone="brand">{result.model || '大模型'}</Badge>}
         {result?.subtitle_language && (
           <Badge tone="neutral">
             {result.subtitle_language}
@@ -426,9 +425,7 @@ function SummaryTab({
         </div>
       )}
 
-      <p className="text-center text-[11px] text-muted">
-        由 {result.model || '大模型'} 生成，内容可能存在偏差，请结合原视频核对。
-      </p>
+      <p className="text-center text-[11px] text-muted">内容可能存在偏差，请结合原视频核对。</p>
     </div>
   )
 }
@@ -594,7 +591,7 @@ function TranscriptTab({ subtitle, error, pending, videoUrl, title }: { subtitle
 function MindmapTab({ mindmap, loading, error, subtitleLanguage, title, onRetry }: { mindmap: MindmapResult | null; loading: boolean; error: string | null; subtitleLanguage: string; title: string; onRetry: () => void }) {
   if (loading && !mindmap) return <div className="flex items-center gap-3 py-6 text-sm text-secondary"><Loader2 className="size-4 animate-spin text-brand" />正在生成思维导图，首次可能需要一些时间。</div>
   if (!mindmap) return <div className="space-y-3"><p className="text-sm text-danger">{error ?? '思维导图尚未就绪'}</p><Button size="sm" icon={<RefreshCw className="size-4" />} onClick={onRetry}>重新生成</Button></div>
-  return <div className="space-y-3"><div className="flex items-center gap-2"><Badge tone="brand">{mindmap.model || '大模型'}</Badge><Badge tone="neutral">基于 {subtitleLanguage} 字幕</Badge></div><MindmapCanvas root={mindmap.root} filename={title} /></div>
+  return <div className="space-y-3"><div className="flex items-center gap-2"><Badge tone="neutral">基于 {subtitleLanguage} 字幕</Badge></div><MindmapCanvas root={mindmap.root} filename={title} /></div>
 }
 
 // --------------------------------------------------------------------------

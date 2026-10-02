@@ -83,7 +83,7 @@ const HOME_ROUTE: SeoRoute = {
   path: '/',
   title: '视频下载与AI总结工具 - SaveFast | B站 YouTube 抖音一键解析',
   description:
-    'SaveFast 是基于 yt-dlp 的视频下载与 AI 解读工具：粘贴链接即可解析 B站、YouTube、抖音、TikTok 视频，选择清晰度下载视频或纯音频，导出或内嵌平台字幕，并基于字幕生成摘要、章节、思维导图和 AI 问答。当前无需注册，生成 AI 解读时仅发送字幕文本。',
+    'SaveFast 是基于 yt-dlp 的视频下载与 AI 解读工具：粘贴链接即可解析 B站、YouTube、抖音、TikTok 视频，选择清晰度下载视频或纯音频，导出或内嵌平台字幕，并基于字幕生成摘要、章节、思维导图和 AI 问答。登录后按北京时间使用每日功能次数。',
   keywords: [
     '视频下载工具',
     '视频下载总结器',
@@ -166,7 +166,7 @@ const STATIC_ROUTES: SeoRoute[] = [
     path: '/plans',
     title: '定价 - 免费使用全部已上线功能 | SaveFast',
     description:
-      'SaveFast 工具当前无需注册且不收取使用费用即可使用全部已上线功能。AI 解读需要用户配置大模型接口，模型调用费用与额度由所选服务商决定；Plus 与 Pro 是后续规划，尚未接入账号、支付或真实额度。',
+      'SaveFast 当前支持账号登录、任务归属隔离和按北京时间刷新的每日功能次数。Plus 与 Pro 为人民币一次性购买，获得 30 天会员权益，不自动续费。',
     keywords: ['视频下载工具价格', '免费视频下载', '视频总结工具费用', 'SaveFast定价', '视频处理套餐'],
     canonicalPath: '/plans',
     indexable: true,

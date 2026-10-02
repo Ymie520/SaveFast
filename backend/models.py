@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 from typing import Optional
+import re
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -65,12 +66,234 @@ def clean_language(value: Optional[str]) -> Optional[str]:
 
 
 # --------------------------------------------------------------------------
+# 账号认证
+# --------------------------------------------------------------------------
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(..., description="用户名")
+    email: str = Field(..., description="邮箱地址")
+    password: str = Field(..., description="密码")
+    password_confirm: str = Field(..., description="确认密码")
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, v: str) -> str:
+        value = (v or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{3,24}", value):
+            raise ValueError("用户名需为 3-24 位英文字母、数字、下划线或短横线")
+        return value.lower()
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        value = (v or "").strip().lower()
+        if not value or len(value) > 320 or any(ch.isspace() for ch in value) or value.count("@") != 1:
+            raise ValueError("请输入有效的邮箱地址")
+        local, domain = value.split("@", 1)
+        if not local or not domain or "." not in domain:
+            raise ValueError("请输入有效的邮箱地址")
+        return value
+
+    @field_validator("password", "password_confirm")
+    @classmethod
+    def validate_password(cls, v: str) -> str:
+        value = v or ""
+        if len(value) < 8:
+            raise ValueError("密码至少需要 8 个字符")
+        if len(value) > 128:
+            raise ValueError("密码不能超过 128 个字符")
+        return value
+
+
+class LoginRequest(BaseModel):
+    identifier: str = Field(..., description="用户名或邮箱")
+    password: str = Field(..., description="密码")
+
+    @field_validator("identifier")
+    @classmethod
+    def normalize_identifier(cls, v: str) -> str:
+        value = (v or "").strip().lower()
+        if not value or len(value) > 320 or any(ch.isspace() for ch in value):
+            raise ValueError("请输入用户名或邮箱")
+        if "@" in value:
+            if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+                raise ValueError("请输入有效的邮箱地址")
+        elif not re.fullmatch(r"[A-Za-z0-9_-]{3,24}", value):
+            raise ValueError("用户名格式不正确")
+        return value
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(..., description="邮箱验证令牌")
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, v: str) -> str:
+        value = (v or "").strip()
+        if len(value) < 20:
+            raise ValueError("邮箱验证链接无效或已过期")
+        return value
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., description="注册邮箱")
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        value = (v or "").strip().lower()
+        if not value or len(value) > 320 or value.count("@") != 1:
+            raise ValueError("请输入有效的邮箱地址")
+        return value
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., description="密码重置令牌")
+    password: str = Field(..., description="新密码")
+    password_confirm: str = Field(..., description="确认新密码")
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, v: str) -> str:
+        value = (v or "").strip()
+        if len(value) < 20:
+            raise ValueError("密码重置链接无效或已过期")
+        return value
+
+    @field_validator("password", "password_confirm")
+    @classmethod
+    def validate_password(cls, v: str) -> str:
+        value = v or ""
+        if len(value) < 8:
+            raise ValueError("密码至少需要 8 个字符")
+        if len(value) > 128:
+            raise ValueError("密码不能超过 128 个字符")
+        return value
+
+
+class PublicUser(BaseModel):
+    id: str
+    username: str
+    email: str
+    role: str = "user"
+    email_verified: bool
+    created_at: str
+
+
+class CurrentUserResponse(BaseModel):
+    user: PublicUser
+
+
+class AuthMessageResponse(BaseModel):
+    message: str
+
+
+# --------------------------------------------------------------------------
+# 会员支付与权益
+# --------------------------------------------------------------------------
+
+
+class CheckoutRequest(BaseModel):
+    plan: str = Field(..., description="会员方案：plus 或 pro")
+    checkout_attempt_id: str = Field(..., description="前端生成的一次支付尝试 ID")
+
+    @field_validator("plan")
+    @classmethod
+    def validate_plan(cls, v: str) -> str:
+        value = (v or "").strip().lower()
+        if value not in {"plus", "pro"}:
+            raise ValueError("会员方案只支持 Plus 或 Pro")
+        return value
+
+    @field_validator("checkout_attempt_id")
+    @classmethod
+    def validate_attempt_id(cls, v: str) -> str:
+        value = (v or "").strip()
+        if len(value) < 16 or len(value) > 100 or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in value):
+            raise ValueError("支付尝试标识不正确")
+        return value
+
+
+class CheckoutResponse(BaseModel):
+    checkout_url: str
+    purchase_id: str
+
+
+class PlanInfo(BaseModel):
+    id: str
+    name: str
+    amount: int
+    currency: str
+    membership_days: int
+    daily_limits: dict[str, int]
+    available: bool
+
+
+class UsageItem(BaseModel):
+    used: int
+    reserved: int
+    limit: int
+    remaining: int
+
+
+class EntitlementResponse(BaseModel):
+    plan: str
+    starts_at: str
+    expires_at: Optional[str] = None
+    usage_date: str
+    usage: dict[str, UsageItem]
+
+
+class BillingMeResponse(BaseModel):
+    entitlement: EntitlementResponse
+    purchases: list[dict[str, object]] = Field(default_factory=list)
+
+
+class AdminSessionResponse(BaseModel):
+    id: str
+    username: str
+    email: str
+    role: str
+    email_verified: bool
+    last_login_at: Optional[str] = None
+    active_session_count: int
+    latest_session_at: Optional[str] = None
+
+
+class AdminUserResponse(BaseModel):
+    id: str
+    username: str
+    email: str
+    role: str
+    email_verified: bool
+    disabled_at: Optional[str] = None
+    password_reset_required: bool = False
+    created_at: str
+    last_login_at: Optional[str] = None
+    entitlement: EntitlementResponse
+    purchases: list[dict[str, object]] = Field(default_factory=list)
+
+
+class AdminOverviewResponse(BaseModel):
+    users: list[AdminUserResponse] = Field(default_factory=list)
+    active_sessions: list[AdminSessionResponse] = Field(default_factory=list)
+
+
+class BillingStatusResponse(BaseModel):
+    purchase_id: Optional[str] = None
+    status: str
+    entitlement: Optional[EntitlementResponse] = None
+
+
+# --------------------------------------------------------------------------
 # 解析
 # --------------------------------------------------------------------------
 
 
 class ParseRequest(BaseModel):
     url: str = Field(..., description="视频链接")
+    request_key: Optional[str] = Field(default=None, description="本次解析请求的幂等标识")
 
     @field_validator("url")
     @classmethod
@@ -186,8 +409,7 @@ class SummaryRequest(BaseModel):
     duration: Optional[int] = None
     uploader: Optional[str] = None
     webpage_url: Optional[str] = None
-
-    @field_validator("url")
+    request_key: Optional[str] = Field(default=None, description="本次总结请求的幂等标识")
     @classmethod
     def validate_url(cls, v: str) -> str:
         v = (v or "").strip()
@@ -296,6 +518,7 @@ class QARequest(BaseModel):
     """一次提问。历史由前端回传，服务端不存中间态。"""
 
     question: str = Field(..., description="用户提问")
+    request_key: Optional[str] = Field(default=None, description="本次提问的幂等标识")
     history: list[QAMessage] = Field(
         default_factory=list,
         description="此前的对话，按时间正序。超出条数上限时只保留最近的",
@@ -368,6 +591,7 @@ class JobCreateRequest(BaseModel):
     subtitle_is_auto: bool = Field(
         default=False, description="该字幕轨道是否为平台自动生成"
     )
+    request_key: Optional[str] = Field(default=None, description="本次下载创建请求的幂等标识")
 
     @field_validator("subtitle_language")
     @classmethod

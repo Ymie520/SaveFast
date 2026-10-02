@@ -16,6 +16,9 @@ downloads/
 # AI 总结结果
 summaries/
 
+# 本地账号与支付数据库
+data/
+
 # Node
 node_modules/
 frontend/dist/
@@ -29,5 +32,6 @@ frontend/dist-ssr/
 Thumbs.db
 
 # 日志与临时文件
-*.log
+# 本地缓存和 Provider 生成物均不应进入版本控制
 .cache/
+.cache/**

@@ -62,6 +62,7 @@ class Job:
         format_label: Optional[str] = None,
         subtitle_language: Optional[str] = None,
         subtitle_is_auto: bool = False,
+        owner_user_id: Optional[str] = None,
         kind: JobKind = JobKind.DOWNLOAD,
         summary_request: Optional[dict[str, Any]] = None,
     ) -> None:
@@ -70,6 +71,8 @@ class Job:
         self.kind = kind
         self.format_id = format_id
         self.mode = mode
+        # 任务归属是权限判断的唯一来源；旧版任务缺失时保持 None，不对新用户暴露。
+        self.owner_user_id = owner_user_id
         self.title = title or "解析中…"
         self.thumbnail = thumbnail
         self.platform = platform
@@ -183,6 +186,7 @@ class Job:
 
     def to_json(self) -> dict[str, Any]:
         payload = self.snapshot().model_dump(mode="json")
+        payload["owner_user_id"] = self.owner_user_id
         # 重启后重试仍要沿用同一轨道及视频元数据；此前只存 JobDetail，
         # summary_request 丢失后会退回默认字幕，导致旧任务重试内容改变。
         if self.kind is JobKind.SUMMARY:
@@ -211,6 +215,7 @@ class Job:
             format_label=data.get("format_label"),
             subtitle_language=data.get("subtitle_language"),
             subtitle_is_auto=bool(data.get("subtitle_is_auto")),
+            owner_user_id=data.get("owner_user_id"),
             kind=kind,
             summary_request=data.get("summary_request") or {},
         )
@@ -427,6 +432,7 @@ class JobRegistry:
         format_label: Optional[str] = None,
         subtitle_language: Optional[str] = None,
         subtitle_is_auto: bool = False,
+        owner_user_id: Optional[str] = None,
         kind: JobKind = JobKind.DOWNLOAD,
         summary_request: Optional[dict[str, Any]] = None,
     ) -> Job:
@@ -442,6 +448,7 @@ class JobRegistry:
             format_label=format_label,
             subtitle_language=subtitle_language,
             subtitle_is_auto=subtitle_is_auto,
+            owner_user_id=owner_user_id,
             kind=kind,
             summary_request=summary_request,
         )
@@ -1038,9 +1045,36 @@ class JobRegistry:
         with self._lock:
             return self._jobs.get(job_id)
 
-    def list_all(self) -> list[JobDetail]:
+    def find_existing_summary(
+        self,
+        *,
+        owner_user_id: str,
+        url: str,
+        language: Optional[str],
+        is_auto: bool,
+    ) -> Optional[Job]:
+        """查找同一用户、同一视频和同一字幕轨道的未失败总结任务。"""
         with self._lock:
-            jobs = list(self._jobs.values())
+            candidates = list(self._jobs.values())
+        candidates.sort(key=lambda item: item.created_at, reverse=True)
+        for job in candidates:
+            if job.kind is not JobKind.SUMMARY or job.owner_user_id != owner_user_id or job.url != url:
+                continue
+            if job.status in {JobStatus.ERROR, JobStatus.CANCELLED}:
+                continue
+            request = job.summary_request or {}
+            if request.get("language") == language and bool(request.get("is_auto")) == bool(is_auto):
+                return job
+        return None
+
+    def list_all(self, owner_user_id: Optional[str] = None) -> list[JobDetail]:
+        with self._lock:
+            jobs = [
+                job
+                for job in self._jobs.values()
+                if owner_user_id is None and job.owner_user_id is None
+                or owner_user_id is not None and job.owner_user_id == owner_user_id
+            ]
         jobs.sort(key=lambda j: j.created_at, reverse=True)
         return [j.snapshot() for j in jobs]
 

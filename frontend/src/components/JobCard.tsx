@@ -27,6 +27,8 @@ import { STATUS_LABELS, STATUS_STYLES, isCancellable } from '@/lib/useJobStream'
 
 interface JobCardProps {
   job: JobDetail
+  /** 同一视频的另一个任务：下载卡片与总结卡片在任务中心合并展示。 */
+  linkedJob?: JobDetail
   /** 操作后通知父组件刷新列表 */
   onChanged?: () => void
   /** 紧凑模式，用于任务中心列表 */
@@ -34,7 +36,7 @@ interface JobCardProps {
   className?: string
 }
 
-export function JobCard({ job, onChanged, compact = false, className }: JobCardProps) {
+export function JobCard({ job, linkedJob, onChanged, compact = false, className }: JobCardProps) {
   const toast = useToast()
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
@@ -43,9 +45,14 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
 
   const cancellable = isCancellable(job.status)
   const finished = job.status === 'finished'
-  // 总结任务的产物是磁盘上的 summary.json，没有可直接下载的媒体文件，
-  // 因此操作入口是结果页 `/summary/:id`，而不是「下载并选择保存位置」那一套。
   const isSummary = job.kind === 'summary'
+  const linkedSummary = linkedJob?.kind === 'summary' ? linkedJob : isSummary ? job : null
+  const downloadActive = !isSummary && cancellable
+  const summaryActive = Boolean(linkedSummary && isCancellable(linkedSummary.status))
+  const downloadFinished = !isSummary && finished
+  const summaryFinished = linkedSummary?.status === 'finished'
+  const displayCancellable = downloadActive || summaryActive || (isSummary && cancellable)
+  const displayFinished = downloadFinished || summaryFinished || (isSummary && finished)
 
   const handleCancel = async () => {
     setBusy(true)
@@ -166,7 +173,7 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
               {STATUS_LABELS[job.status]}
             </Badge>
 
-            {isSummary && <Badge tone="brand">AI 总结</Badge>}
+            {linkedJob && <Badge tone={linkedSummary?.status === 'finished' ? 'accent' : 'brand'}>{linkedSummary?.status === 'finished' ? 'AI 总结已完成' : 'AI 总结进行中'}</Badge>}
             {job.format_label && <Badge tone="neutral">{job.format_label}</Badge>}
             {job.platform && <Badge tone="neutral">{job.platform}</Badge>}
           </div>
@@ -192,7 +199,7 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
           </p>
 
           {/* 进度区：进行中或刚结束的任务才需要 */}
-          {cancellable && (
+          {displayCancellable && (
             <div className="mt-3">
               <ProgressBar value={job.progress} />
 
@@ -238,35 +245,12 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
             </div>
           )}
 
-          {finished && (
+          {displayFinished && (
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary">
-              <span className="flex items-center gap-1.5 text-accent">
-                <CheckCircle2 className="size-3.5" />
-                {isSummary ? '总结已生成' : '文件已就绪'}
-              </span>
+              <span className="flex items-center gap-1.5 text-accent"><CheckCircle2 className="size-3.5" />{isSummary ? '总结已生成' : '文件已就绪'}</span>
               {job.filesize ? <span>{formatBytes(job.filesize)}</span> : null}
-              {/* 字幕是否真的写进了视频，以服务端 ffprobe 的探测结果为准。
-                  平台限流或需要登录态时字幕会静默失败，此时必须如实说明，
-                  不能让用户以为下载的视频带字幕。 */}
-              {!isSummary && job.subtitle_language && (
-                job.subtitle_embedded ? (
-                  <span className="flex items-center gap-1.5 text-brand">
-                    <Captions className="size-3.5" />
-                    已内嵌{languageLabel({ language: job.subtitle_language })}
-                    {isAiSubtitle(job.subtitle_language)
-                      ? '（AI）'
-                      : job.subtitle_is_auto
-                        ? '（自动）'
-                        : ''}
-                    字幕
-                  </span>
-                ) : (
-                  <span className="flex items-center gap-1.5 text-warning">
-                    <Captions className="size-3.5" />
-                    未取到字幕，视频不含字幕轨
-                  </span>
-                )
-              )}
+              {linkedJob && <span className="flex items-center gap-1.5 text-brand"><Sparkles className="size-3.5" />AI 总结{summaryFinished ? '已完成' : '进行中'}</span>}
+              {!isSummary && job.subtitle_language && (job.subtitle_embedded ? <span className="flex items-center gap-1.5 text-brand"><Captions className="size-3.5" />已内嵌{languageLabel({ language: job.subtitle_language })}{isAiSubtitle(job.subtitle_language) ? '（AI）' : job.subtitle_is_auto ? '（自动）' : ''}字幕</span> : <span className="flex items-center gap-1.5 text-warning"><Captions className="size-3.5" />未取到字幕，视频不含字幕轨</span>)}
             </div>
           )}
 
@@ -279,7 +263,9 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
 
           {/* 操作区 */}
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            {finished && isSummary && (
+            {displayFinished && (linkedSummary ? (
+              <Button size="sm" icon={<Sparkles className="size-3.5" />} onClick={() => navigate(`/summary/${linkedSummary.id}`)}>查看总结</Button>
+            ) : isSummary ? (
               <Button
                 size="sm"
                 icon={<Sparkles className="size-3.5" />}
@@ -287,9 +273,9 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
               >
                 查看总结
               </Button>
-            )}
+            ) : null)}
 
-            {finished && !isSummary && (
+            {displayFinished && !isSummary && (
               <>
                 <Button
                   size="sm"
@@ -318,7 +304,7 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
               </>
             )}
 
-            {cancellable && (
+            {displayCancellable && (
               <Button
                 size="sm"
                 variant="danger"
@@ -330,7 +316,7 @@ export function JobCard({ job, onChanged, compact = false, className }: JobCardP
               </Button>
             )}
 
-            {!cancellable && (
+            {!displayCancellable && !linkedJob && (
               <Button
                 size="sm"
                 variant="ghost"

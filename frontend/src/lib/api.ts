@@ -9,6 +9,7 @@
 
 import type {
   ActionResponse,
+  AdminOverview,
   HealthResponse,
   JobCreateRequest,
   JobCreateResponse,
@@ -21,9 +22,15 @@ import type {
   SubtitleResponse,
   SummaryCreateRequest,
   SummaryResult,
+  AuthMessageResponse,
+  BillingMeResponse,
+  BillingStatusResponse,
+  CheckoutResponse,
+  CurrentUserResponse,
+  LoginRequest,
+  PlanInfo,
+  RegisterRequest,
 } from './types'
-
-/** 与后端约定的 API 前缀。开发期由 Vite 代理转发，生产期由 FastAPI 同源托管。 */
 const API_BASE = '/api'
 
 /** 带可读信息的 API 错误。message 可直接展示给用户。 */
@@ -73,6 +80,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
+      credentials: 'include',
       headers: {
         ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
         ...init?.headers,
@@ -80,7 +88,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     })
   } catch {
     // fetch 本身失败：后端没起来、端口不通、被浏览器拦截
-    throw new ApiError('无法连接到服务，请确认后端已启动（scripts/dev.ps1）', 0)
+    throw new ApiError('无法连接到服务，请确认后端已启动（.venv\\Scripts\\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000）', 0)
   }
 
   if (!response.ok) {
@@ -104,7 +112,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export function parseUrl(url: string, signal?: AbortSignal): Promise<ParseResponse> {
   return request<ParseResponse>('/parse', {
     method: 'POST',
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ url, request_key: `parse-${crypto.randomUUID()}` }),
     signal,
   }).then((result) => ({
     ...result,
@@ -131,7 +139,7 @@ export function extractSubtitle(payload: {
 export function createJob(payload: JobCreateRequest): Promise<JobCreateResponse> {
   return request<JobCreateResponse>('/jobs', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, request_key: payload.request_key ?? `download-${crypto.randomUUID()}` }),
   })
 }
 
@@ -143,7 +151,7 @@ export function createJob(payload: JobCreateRequest): Promise<JobCreateResponse>
 export function createSummary(payload: SummaryCreateRequest): Promise<JobCreateResponse> {
   return request<JobCreateResponse>('/summaries', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, request_key: payload.request_key ?? `summary-${crypto.randomUUID()}` }),
   })
 }
 
@@ -191,7 +199,7 @@ export interface AskHandlers {
  */
 export async function askQuestion(
   jobId: string,
-  payload: { question: string; history: QAMessage[] },
+  payload: { question: string; history: QAMessage[]; request_key?: string },
   handlers: AskHandlers = {},
 ): Promise<void> {
   let response: Response
@@ -199,14 +207,14 @@ export async function askQuestion(
     response = await fetch(`${API_BASE}/jobs/${jobId}/qa`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, request_key: payload.request_key ?? `qa-${crypto.randomUUID()}` }),
       signal: handlers.signal,
     })
   } catch (error) {
     if (isAbortError(error)) {
       throw error
     }
-    throw new ApiError('无法连接到服务，请确认后端已启动（scripts/dev.ps1）', 0)
+    throw new ApiError('无法连接到服务，请确认后端已启动（.venv\\Scripts\\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000）', 0)
   }
 
   if (!response.ok) {
@@ -308,7 +316,83 @@ export function createMindmap(jobId: string): Promise<MindmapResult> {
   return request<MindmapResult>(`/jobs/${jobId}/mindmap`, { method: 'POST' })
 }
 
-/** 判断一个异常是否来自主动中止。中止不是错误，界面不该弹报错。 */
+
+/** 注册账号并发送邮箱验证邮件。 */
+export function register(payload: RegisterRequest): Promise<AuthMessageResponse> {
+  return request<AuthMessageResponse>('/auth/register', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+/** 登录并接收 HttpOnly 会话 Cookie。 */
+export function login(payload: LoginRequest): Promise<CurrentUserResponse> {
+  return request<CurrentUserResponse>('/auth/login', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+export function logout(): Promise<ActionResponse> {
+  return request<ActionResponse>('/auth/logout', { method: 'POST' })
+}
+
+export function getCurrentUser(signal?: AbortSignal): Promise<CurrentUserResponse> {
+  return request<CurrentUserResponse>('/auth/me', { signal })
+}
+
+export function verifyEmail(token: string): Promise<AuthMessageResponse> {
+  return request<AuthMessageResponse>('/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) })
+}
+
+export function forgotPassword(email: string): Promise<AuthMessageResponse> {
+  return request<AuthMessageResponse>('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) })
+}
+
+export function resetPassword(token: string, password: string, passwordConfirm: string): Promise<AuthMessageResponse> {
+  return request<AuthMessageResponse>('/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify({ token, password, password_confirm: passwordConfirm }),
+  })
+}
+
+export function getPlans(signal?: AbortSignal): Promise<PlanInfo[]> {
+  return request<PlanInfo[]>('/billing/plans', { signal })
+}
+
+export function getBillingMe(signal?: AbortSignal): Promise<BillingMeResponse> {
+  return request<BillingMeResponse>('/billing/me', { signal })
+}
+
+export function createCheckout(plan: 'plus' | 'pro', checkoutAttemptId: string): Promise<CheckoutResponse> {
+  return request<CheckoutResponse>('/billing/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ plan, checkout_attempt_id: checkoutAttemptId }),
+  })
+}
+
+export function getBillingStatus(purchaseId: string, signal?: AbortSignal): Promise<BillingStatusResponse> {
+  return request<BillingStatusResponse>(`/billing/status/${encodeURIComponent(purchaseId)}`, { signal })
+}
+
+export function getBillingStatusBySession(sessionId: string, signal?: AbortSignal): Promise<BillingStatusResponse> {
+  return request<BillingStatusResponse>(`/billing/status?session_id=${encodeURIComponent(sessionId)}`, { signal })
+}
+
+export function getAdminOverview(signal?: AbortSignal): Promise<AdminOverview> {
+  return request<AdminOverview>('/admin/overview', { signal })
+}
+
+export function disableAdminUser(userId: string): Promise<ActionResponse> {
+  return request<ActionResponse>(`/admin/users/${encodeURIComponent(userId)}/disable`, { method: 'POST' })
+}
+
+export function enableAdminUser(userId: string): Promise<ActionResponse> {
+  return request<ActionResponse>(`/admin/users/${encodeURIComponent(userId)}/enable`, { method: 'POST' })
+}
+
+export function resetAdminUserPassword(userId: string): Promise<AuthMessageResponse> {
+  return request<AuthMessageResponse>(`/admin/users/${encodeURIComponent(userId)}/reset-password`, { method: 'POST' })
+}
+
+export function deleteAdminUser(userId: string): Promise<ActionResponse> {
+  return request<ActionResponse>(`/admin/users/${encodeURIComponent(userId)}`, { method: 'DELETE' })
+}
+
 export function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError'
 }

@@ -14,7 +14,7 @@
 - 前端：React 19 + TypeScript + Vite + Tailwind CSS 4
 - 实时通信：SSE，下载和总结任务共用任务引擎
 
-运行前需要 Python 3.12 和 npm。YouTube 解析还需要 Node.js 22+ 或 Deno 2.3+ 作为 JavaScript runtime；抖音解析需要本机已安装 Edge 或 Chrome。`ffmpeg` 与 `ffprobe` 必须同时可用，只有其中一个不可用时仍视为工具链未就绪。
+YouTube 参考 [free-video-downloader](https://github.com/liyupi/free-video-downloader) 的通用 `yt-dlp` 解析、下载和字幕读取方式，不额外接入 PO Token Provider 或第三方解析服务。实际可用性取决于目标站点当前规则、网络和视频限制；总结仍复用本项目已配置的大模型与任务引擎。
 
 ## 目录结构
 
@@ -35,8 +35,6 @@
 - `docs/`：补充资料，包含 [`docs/SEO-TDK.md`](docs/SEO-TDK.md) 的 TDK 规范表
 - `downloads/`：下载任务产物，默认不提交
 - `summaries/`：总结任务产物，默认不提交
-
-## AI 解读
 
 解析出可用字幕轨道后，前端会默认选择一条轨道并尝试创建 AI 解读任务；这一步需要配置百炼 API Key。解读任务不要求先下载视频，下载和解读可以分别进行。结果页包含四个 Tab：
 
@@ -63,7 +61,46 @@ VIDGRAB_DASHSCOPE_API_KEY=你的百炼 API Key
 
 本应用只读取 `VIDGRAB_DASHSCOPE_API_KEY`，不会把系统中的通用 `DASHSCOPE_API_KEY` 当作本应用密钥。模型端点和模型名可通过 `LLM_BASE_URL`、`LLM_MODEL` 覆盖；总结超时和输入字符上限可通过 `LLM_TIMEOUT`、`SUMMARY_MAX_CHARS` 调整。
 
-B站公开字幕接口无法取得某条字幕时，可以配置 Cookie 作为兼容方案：
+### 账号认证（第一阶段）
+
+第一阶段已经加入 SQLite 账号与会话基础设施，数据库默认写入 `data/savefast.sqlite3`，该目录不会提交。账号字段包括用户名、邮箱、密码哈希、邮箱验证状态和用户角色；登录支持用户名或邮箱。旧数据库账号在服务启动时自动生成稳定用户名，不影响旧邮箱登录。
+
+账号接口包括注册、登录、退出、当前账号、邮箱验证、重发验证邮件、申请找回密码和重置密码。管理员后台位于 `/admin`，通过 `.env` 的 `ADMIN_EMAIL` 指定管理员邮箱后，服务启动时授予管理员角色。后台可查看用户、有效会话、会员权益和每日用量，并可对普通用户执行禁用、启用、发送一次性密码重置链接和彻底删除操作；管理员不能操作自己、最后一个管理员或其他管理员账号。删除用户时会同步清理其会话、认证令牌、任务归属、会员、订单、用量记录以及下载和总结产物。管理员发起密码重置后，用户现有会话会失效，必须使用一次性链接设置新密码后才能重新登录。
+
+本地开发需要配置 SMTP 才能收到验证邮件。可以使用 Mailpit 等本地邮件捕获器：
+
+```dotenv
+SMTP_HOST=127.0.0.1
+SMTP_PORT=1025
+SMTP_STARTTLS=false
+EMAIL_FROM=SaveFast <no-reply@localhost>
+```
+
+正式部署必须使用 HTTPS，并配置真实 SMTP；会话 Cookie 在 `COOKIE_SECURE=true` 时只通过 HTTPS 发送。密码只保存为 Argon2 哈希，数据库不会保存明文密码。
+
+### 会员与每日次数（第三阶段）
+
+系统支持 Stripe 一次性人民币支付，不自动续费。Plus 为 ¥19/30 天，Pro 为 ¥49/30 天；会员有效期内不能重复购买，到期后才能再次购买。每日次数按北京时间（`Asia/Shanghai`）每天 00:00 刷新，未使用不结转：免费用户为解析 5、下载任务 5、总结 1、思维导图 1、问答 5；Plus 为 30、30、5、5、30；Pro 为 100、100、15、15、100。
+
+需要在 `.env` 中配置 Stripe 测试密钥、两个 CNY 一次性 Price ID 和 Webhook Secret：
+
+```dotenv
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_PRICE_PLUS=price_...
+STRIPE_PRICE_PRO=price_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+PUBLIC_BASE_URL=http://127.0.0.1:5173
+COOKIE_SECURE=false
+```
+
+Webhook 本地转发命令：
+
+```powershell
+stripe listen --forward-to http://127.0.0.1:8000/api/billing/webhook
+```
+
+全额退款会撤销对应会员权益、剩余时间和未用次数；部分退款保留会员权益并记录退款金额。真实支付仍需 Stripe 账户支持 CNY、正式域名、HTTPS 和正式 Webhook 配置。
+
 
 ```dotenv
 BILIBILI_COOKIE=SESSDATA=你的值
@@ -250,8 +287,8 @@ npm run build:all
 .venv\Scripts\python.exe scripts/douyin_e2e_test.py
 ```
 
-YouTube 脚本需要 `yt-dlp-ejs` 和 Node/Deno；带 `--download` 时会下载临时文件并在结束后清理。抖音端到端脚本需要先启动 `8000` 端口后端、本机浏览器会话和可用的 `ffprobe`，可能在 `downloads/` 中留下任务产物。B站字幕单元测试使用假请求，不代表当前真实平台接口一定可用；真实平台验证应记录具体视频、字幕轨道和日期。
+YouTube 脚本直接使用 `yt-dlp`，带 `--download` 时会下载临时文件并在结束后清理。抖音端到端脚本需要先启动 `8000` 端口后端、本机浏览器会话和可用的 `ffprobe`，可能在 `downloads/` 中留下任务产物。B站字幕单元测试使用假请求，不代表当前真实平台接口一定可用；真实平台验证应记录具体视频、字幕轨道和日期。
 
 ## 当前进度
 
-查看 [`TODO.md`](TODO.md)。
+查看 [`docs/TODO.md`](docs/TODO.md)。

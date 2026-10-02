@@ -75,8 +75,8 @@ def _clean_text(text: str) -> str:
 def _merge_rolling_cues(cues: list[Cue]) -> list[Cue]:
     """合并滚动式字幕的重复内容。
 
-    YouTube 的自动字幕（ASR）是滚动式生成的：屏幕上固定显示两行，每说新内容就
-    整体上滚一行。因此相邻 cue 的关系有两种，实测两种交替出现：
+    自动字幕可能采用滚动式生成：屏幕上固定显示两行，每说新内容就整体上滚一行。
+    相邻 cue 的关系有两种，实测两种交替出现：
 
         前缀扩展：  "feeling. Got to make you understand."
                  -> "feeling. Got to make you understand. Never going to give you up"

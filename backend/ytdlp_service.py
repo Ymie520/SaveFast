@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -43,6 +42,7 @@ from .douyin_browser import DOUYIN_DIRECT_PREFIX
 from .ffmpeg_env import ffmpeg_location, resolve_ffmpeg
 from .config import settings
 from .models import FormatKind, FormatOption, ParseResponse, SubtitleOption
+from .subtitle_parser import parse_subtitle
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,46 @@ _READABLE_SUBTITLE_SUFFIXES = (".vtt", ".srt")
 # 而 ASS 这类带样式的字幕内嵌进 mp4 会丢样式（yt-dlp 源码里对此只给 warning）。
 _EMBED_SUBTITLE_FORMAT = "vtt"
 
-# yt-dlp 在合并下载时产生的中间流文件，文件名形如
+# YouTube 解析后短时间内复用已获取的字幕元数据，避免总结任务立即再次调用
+# 提取器触发平台限流。缓存只存在内存中，不落盘、不跨进程共享。
+_YOUTUBE_INFO_CACHE_TTL = 120.0
+_youtube_info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_youtube_info_cache_lock = threading.Lock()
+
+
+def _is_youtube_url(url: str) -> bool:
+    """识别 YouTube 链接，仅用于短期复用解析结果，不改变平台处理方式。"""
+    host = (urlparse(url.strip()).hostname or '').lower().rstrip('.')
+    return (
+        host == 'youtube.com'
+        or host.endswith('.youtube.com')
+        or host == 'youtu.be'
+        or host.endswith('.youtu.be')
+        or host == 'youtube-nocookie.com'
+        or host.endswith('.youtube-nocookie.com')
+    )
+
+
+def _remember_youtube_info(url: str, info: dict[str, Any]) -> None:
+    if not _is_youtube_url(url):
+        return
+    with _youtube_info_cache_lock:
+        _youtube_info_cache[url] = (time.monotonic(), info)
+
+
+def _cached_youtube_info(url: str) -> Optional[dict[str, Any]]:
+    if not _is_youtube_url(url):
+        return None
+    with _youtube_info_cache_lock:
+        item = _youtube_info_cache.get(url)
+        if item is None:
+            return None
+        created, info = item
+        if time.monotonic() - created > _YOUTUBE_INFO_CACHE_TTL:
+            _youtube_info_cache.pop(url, None)
+            return None
+        return info
+
 # "标题 [BV1GJ411x7h7].f30016.mp4"，其中紧跟 [格式id] 之后的 ".f<格式ID>." 是识别特征。
 # 严格锚定 "].f" 前缀而不是宽松的 ".f"，否则标题里恰好含 ".f"（如 "v1.final.mp4"）
 # 的成品会被误删。
@@ -173,16 +212,6 @@ class SubtitleResult:
     is_auto: bool
     format: str
     content: str
-
-
-def _js_runtime_options() -> dict[str, dict]:
-    """选择本机可用的 YouTube JavaScript runtime。"""
-    if shutil.which("deno"):
-        return {"deno": {}}
-    if shutil.which("node"):
-        return {"node": {}}
-    # 保留官方默认 runtime 配置，让 yt-dlp 输出明确的缺少 runtime 警告。
-    return {"deno": {}}
 
 
 def _normalize_url(url: str) -> str:
@@ -284,7 +313,6 @@ def _base_opts(url: Optional[str] = None) -> dict[str, Any]:
         # 元数据提取
         "extract_flat": False,
         "no_color": True,
-        "js_runtimes": _js_runtime_options(),
     }
     location = ffmpeg_location()
     if location:
@@ -601,13 +629,8 @@ def probe(url: str) -> ParseResponse:
             # writesubtitles 或 listsubtitles 为真时才会调用 _get_subtitles()。
             #
             # 这里刻意**不用** listsubtitles：它会把 simulate 置为 list_only，
-            # 并把整张字幕表打印到 stdout（实测 YouTube 单次输出近 10 万字符）。
-            # writesubtitles 在 download=False 时不会落任何文件，实测 stdout 与
-            # 产物目录均为空，是这里唯一正确的开关。
-            #
-            # 同理**不加** writeautomaticsub：实测它会让 YouTube 的自动字幕从
-            # 157 条膨胀到 940 条（大量 xx-en 机器翻译变体），既污染界面又拖慢解析。
-            # 不加它，YouTube 的自动字幕照样正常返回。
+            # 并把整张字幕表打印到 stdout。writesubtitles 在 download=False
+            # 时不会落任何文件，是这里需要的开关。
             "writesubtitles": True,
         }
     )
@@ -635,6 +658,7 @@ def probe(url: str) -> ParseResponse:
             raise ParseError("该链接不包含可下载的视频", status_code=422)
         info = entries[0]
 
+    _remember_youtube_info(url, info)
     title = info.get("title") or "未命名视频"
     formats = consolidate_formats(info)
     if not formats:
@@ -697,6 +721,71 @@ def _pick_subtitle_file(out_dir: Path) -> Optional[Path]:
     return max(files, key=lambda path: path.stat().st_size)
 
 
+def _cached_subtitle_from_info(
+    info: dict[str, Any],
+    language: Optional[str],
+    is_auto: bool,
+    output_format: str,
+) -> Optional[SubtitleResult]:
+    """从刚完成的解析结果直接读取字幕，避免短时间重复访问 YouTube 提取器。"""
+    key = "automatic_captions" if is_auto else "subtitles"
+    tracks = info.get(key) or {}
+    selected_language = language or (next(iter(tracks), None) if isinstance(tracks, dict) else None)
+    if not selected_language or not isinstance(tracks, dict):
+        return None
+    entries = tracks.get(selected_language) or []
+    if not isinstance(entries, list):
+        return None
+
+    preferred_exts = [output_format, "vtt", "srt"]
+    selected: Optional[dict[str, Any]] = None
+    for ext in preferred_exts:
+        selected = next(
+            (
+                item for item in entries
+                if isinstance(item, dict) and item.get("url") and str(item.get("ext", "")).lower() == ext
+            ),
+            None,
+        )
+        if selected:
+            break
+    if selected is None:
+        selected = next(
+            (item for item in entries if isinstance(item, dict) and item.get("url") and str(item.get("ext", "")).lower() in {"vtt", "srt"}),
+            None,
+        )
+    if selected is None:
+        return None
+
+    subtitle_url = str(selected["url"])
+    request = Request(
+        subtitle_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+            "Accept": "text/vtt,text/plain,application/json;q=0.9,*/*;q=0.8",
+        },
+    )
+    with urlopen(request, timeout=30) as response:
+        raw = response.read(8 * 1024 * 1024 + 1)
+    if len(raw) > 8 * 1024 * 1024:
+        raise SubtitleError("字幕文件过大，暂时无法处理")
+    content = raw.decode("utf-8-sig")
+    source_format = str(selected.get("ext", "")).lower()
+    if source_format not in {"vtt", "srt"} or not content.strip():
+        return None
+    if source_format != output_format:
+        content = bilibili_subtitles.format_cues(parse_subtitle(content), output_format)
+    if not content.strip():
+        return None
+    return SubtitleResult(
+        title=info.get("title") or "未命名视频",
+        language=str(selected_language),
+        is_auto=is_auto,
+        format=output_format,
+        content=content,
+    )
+
+
 def extract_subtitle(
     url: str,
     language: Optional[str],
@@ -705,6 +794,17 @@ def extract_subtitle(
 ) -> SubtitleResult:
     """提取单条字幕，返回 VTT 或 SRT 正文，不下载视频。"""
     url = _normalize_url(url)
+    cached_info = _cached_youtube_info(url)
+    if cached_info is not None:
+        try:
+            cached_result = _cached_subtitle_from_info(cached_info, language, is_auto, output_format)
+        except (OSError, UnicodeDecodeError, ValueError, SubtitleError) as exc:
+            logger.info("复用解析字幕结果失败，回退 yt-dlp url=%s reason=%s", url, exc)
+        else:
+            if cached_result is not None:
+                logger.info("总结字幕复用解析结果 url=%s language=%s auto=%s", url, language, is_auto)
+                return cached_result
+
     if bilibili_subtitles.is_bilibili_url(url):
         try:
             tracks = bilibili_subtitles.list_tracks(url)
@@ -900,11 +1000,7 @@ def subtitle_embed_supported(format_id: Optional[str]) -> bool:
 def _subtitle_opts(language: str, is_auto: bool) -> dict[str, Any]:
     """组装「把平台字幕内嵌进视频」的 yt-dlp 选项。
 
-    只请求用户选中的那一条轨道。`probe()` 里记录过实测：放开
-    `writeautomaticsub` 会让 YouTube 的自动字幕从 157 条膨胀到 940 条
-    （大量 xx-en 机器翻译变体）；下载时同样只认 `subtitleslangs` 里这一条，
-    避免 yt-dlp 额外打几十次请求。
-
+    只请求用户选中的那一条轨道，避免额外下载无关字幕。
     注意这里**没有** `embedsubtitles` 开关，它必须由调用方显式注册后处理器，
     原因见 `download()` 里的注释。
     """
@@ -1172,8 +1268,6 @@ def download(
         DownloadCancelled: 用户主动取消。
         DownloadFailed: 其它失败，message 为可读信息。
     """
-    # 抖音直链：平台详情接口里拿到的就是完整 MP4，直接 HTTP 拉取，
-    # 不再经过 yt-dlp 的格式表达式（直链没有多流合并需求）。
     direct = douyin_browser.parse_format_id(format_id)
     if direct:
         return _download_direct_url(

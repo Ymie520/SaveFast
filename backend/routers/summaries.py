@@ -18,11 +18,13 @@ import json
 import logging
 import queue
 import threading
+import uuid
 from typing import Any, AsyncIterator
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
+from .. import auth, billing_store, database
 from ..config import settings
 from ..jobs import registry
 from ..llm_client import LLMCancelled, is_configured
@@ -62,17 +64,32 @@ def _sse(payload: dict[str, Any]) -> str:
 
 
 @router.post("/summaries", response_model=JobCreateResponse, summary="创建 AI 总结任务")
-async def create_summary(payload: SummaryRequest) -> JobCreateResponse:
+async def create_summary(payload: SummaryRequest, request: Request = None) -> JobCreateResponse:
     """创建总结任务并立即返回 job_id，取字幕与生成总结在后台线程进行。
 
     未配置 API Key 时直接返回可读提示，而不是先建任务再失败——
     这样用户不必等到任务跑完才知道少配了一个变量。
     """
+    user = auth.get_current_user_from_request(request)
     if not is_configured():
         raise HTTPException(
             status_code=503,
             detail="尚未配置大模型 API Key，请在 .env 中设置 VIDGRAB_DASHSCOPE_API_KEY 后重启后端",
         )
+
+    existing_job = registry.find_existing_summary(
+        owner_user_id=str(user["id"]), url=payload.url,
+        language=payload.language, is_auto=payload.is_auto,
+    )
+    if existing_job is not None:
+        return JobCreateResponse(job_id=existing_job.id)
+
+    request_key = payload.request_key or f"summary-{uuid.uuid4().hex}"
+    allowed, usage = billing_store.reserve_usage(str(user["id"]), action="summary", request_key=request_key)
+    if not allowed:
+        if usage.get("duplicate"):
+            raise HTTPException(status_code=409, detail="该总结请求已经提交，请到任务中心查看")
+        raise HTTPException(status_code=429, detail=f"今日 AI 总结次数已用完（上限 {usage.get('limit', 0)} 次）")
 
     # 把解析阶段已知的元数据一并带上，后台线程就无需再次解析平台。
     # 注意 mode 固定为 center：总结没有「直接交付文件」这种形态，
@@ -85,6 +102,7 @@ async def create_summary(payload: SummaryRequest) -> JobCreateResponse:
         title=payload.title,
         thumbnail=payload.thumbnail,
         platform=payload.platform,
+        owner_user_id=str(user["id"]) if user is not None else None,
         summary_request={
             "language": payload.language,
             "is_auto": payload.is_auto,
@@ -93,18 +111,31 @@ async def create_summary(payload: SummaryRequest) -> JobCreateResponse:
             "webpage_url": payload.webpage_url,
         },
     )
+    try:
+        if user is not None:
+            database.assign_job_owner(job.id, str(user["id"]))
+            billing_store.confirm_usage(request_key, job_id=job.id)
+    except Exception as exc:  # noqa: BLE001 - 归属写入失败时不保留无主公开任务
+        billing_store.release_usage(request_key)
+        registry.delete(job.id)
+        logger.exception("写入总结任务归属失败 job=%s", job.id)
+        raise HTTPException(status_code=503, detail="任务初始化失败，请稍后重试") from exc
     logger.info("创建总结任务 job=%s url=%s", job.id, payload.url)
     return JobCreateResponse(job_id=job.id)
 
 
-def _require_summary_job(job_id: str):
-    """取出总结任务，并校验类型。
-
-    本模块所有以 `{job_id}` 为路径参数的接口都走这里，保证错误码统一。
-    """
+def _require_summary_job(job_id: str, request: Request | None = None):
+    """取出当前用户自己的总结任务，并校验类型。"""
     job = registry.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="任务不存在")
+    if request is not None:
+        user = auth.get_current_user_from_request(request)
+        owner_id = database.get_job_owner(job_id)
+        if owner_id != str(user["id"]):
+            raise HTTPException(status_code=404, detail="任务不存在")
+        # 让重启后缺少 JSON owner 缓存的历史记录也能正确重试。
+        job.owner_user_id = owner_id
     if job.kind is not JobKind.SUMMARY:
         raise HTTPException(status_code=409, detail="该任务不是总结任务")
     return job
@@ -140,8 +171,8 @@ def _require_ready_summary(job):
     response_model=SubtitleDocument,
     summary="读取已提取的完整字幕（无需等待 AI 总结）",
 )
-async def get_job_subtitle(job_id: str) -> SubtitleDocument:
-    job = _require_summary_job(job_id)
+async def get_job_subtitle(job_id: str, request: Request = None) -> SubtitleDocument:
+    job = _require_summary_job(job_id, request)
     document = registry.subtitle_result(job)
     if document is not None:
         return document
@@ -168,9 +199,9 @@ def _require_subtitle_segments(job) -> list[Segment]:
     response_model=SummaryResult,
     summary="读取总结结果",
 )
-async def get_summary(job_id: str) -> SummaryResult:
+async def get_summary(job_id: str, request: Request = None) -> SummaryResult:
     """返回结构化的总结结果。任务未完成或失败时给出明确状态码。"""
-    return _require_ready_summary(_require_summary_job(job_id))
+    return _require_ready_summary(_require_summary_job(job_id, request))
 
 
 @router.get(
@@ -178,9 +209,9 @@ async def get_summary(job_id: str) -> SummaryResult:
     response_class=PlainTextResponse,
     summary="导出总结为 Markdown",
 )
-async def export_summary_markdown(job_id: str) -> PlainTextResponse:
+async def export_summary_markdown(job_id: str, request: Request = None) -> PlainTextResponse:
     """返回可直接保存的 Markdown 文本。"""
-    job = _require_summary_job(job_id)
+    job = _require_summary_job(job_id, request)
     snapshot = job.snapshot()
 
     if snapshot.status.value != "finished":
@@ -218,13 +249,13 @@ def _quote_filename(name: str) -> str:
     response_model=ActionResponse,
     summary="重试失败的总结任务",
 )
-async def retry_summary(job_id: str) -> ActionResponse:
+async def retry_summary(job_id: str, request: Request = None) -> ActionResponse:
     """用一个新任务重跑同样的总结。
 
     不原地复活旧任务：旧任务的输出目录可能残留半成品结果，新建任务能保证
     状态与产物干净，也避免与删除、清理逻辑产生竞态。
     """
-    job = _require_summary_job(job_id)
+    job = _require_summary_job(job_id, request)
     if not job.is_terminal():
         return ActionResponse(ok=False, message="任务仍在进行中，无需重试")
 
@@ -234,7 +265,18 @@ async def retry_summary(job_id: str) -> ActionResponse:
             detail="尚未配置大模型 API Key，请在 .env 中设置 VIDGRAB_DASHSCOPE_API_KEY 后重启后端",
         )
 
-    request = job.summary_request or {}
+    if request is not None:
+        user = auth.get_current_user_from_request(request)
+        allowed, usage = billing_store.reserve_usage(
+            str(user["id"]), action="summary", request_key=f"summary-retry-{job_id}",
+        )
+        if not allowed:
+            if usage.get("duplicate"):
+                raise HTTPException(status_code=409, detail="该总结重试已经提交，请到任务中心查看")
+            raise HTTPException(status_code=429, detail=f"今日 AI 总结次数已用完（上限 {usage.get('limit', 0)} 次）")
+        retry_request_key = f"summary-retry-{job_id}"
+
+    summary_request = job.summary_request or {}
     new_job = registry.create(
         url=job.url,
         format_id=None,
@@ -243,8 +285,18 @@ async def retry_summary(job_id: str) -> ActionResponse:
         title=job.title,
         thumbnail=job.thumbnail,
         platform=job.platform,
-        summary_request=request,
+        owner_user_id=job.owner_user_id,
+        summary_request=summary_request,
     )
+    try:
+        if job.owner_user_id is not None:
+            database.assign_job_owner(new_job.id, str(job.owner_user_id))
+        if request is not None:
+            billing_store.confirm_usage(retry_request_key, job_id=new_job.id)
+    except Exception as exc:  # noqa: BLE001
+        registry.delete(new_job.id)
+        logger.exception("写入重试任务归属失败 job=%s", new_job.id)
+        raise HTTPException(status_code=503, detail="任务初始化失败，请稍后重试") from exc
     logger.info("重试总结任务 job=%s -> %s", job_id, new_job.id)
     return ActionResponse(ok=True, message=new_job.id)
 
@@ -280,7 +332,7 @@ def _qa_input(job, payload: QARequest, segments: list[Segment]) -> QAInput:
 
 
 @router.post("/jobs/{job_id}/qa", summary="对视频内容提问（流式作答）")
-async def ask_question(job_id: str, payload: QARequest) -> StreamingResponse:
+async def ask_question(job_id: str, payload: QARequest, request: Request = None) -> StreamingResponse:
     """围绕该视频的字幕提问，逐字返回回答。
 
     为什么用 POST + SSE 而不是 `EventSource`：历史对话要作为请求体传过去，
@@ -289,7 +341,7 @@ async def ask_question(job_id: str, payload: QARequest) -> StreamingResponse:
     取消策略：客户端断开时生成器被关闭，`finally` 里置位取消标记，
     仍在跑的模型调用会在下一帧中断，不会继续消耗额度。
     """
-    job = _require_summary_job(job_id)
+    job = _require_summary_job(job_id, request)
     _require_ready_summary(job)
 
     if not is_configured():
@@ -297,6 +349,18 @@ async def ask_question(job_id: str, payload: QARequest) -> StreamingResponse:
             status_code=503,
             detail="尚未配置大模型 API Key，请在 .env 中设置 VIDGRAB_DASHSCOPE_API_KEY 后重启后端",
         )
+
+    if request is not None:
+        user = auth.get_current_user_from_request(request)
+        qa_request_key = payload.request_key or f"qa-{job_id}-{uuid.uuid4().hex}"
+        allowed, usage = billing_store.reserve_usage(
+            str(user["id"]), action="qa", request_key=qa_request_key, job_id=job_id,
+        )
+        if not allowed:
+            if usage.get("duplicate"):
+                raise HTTPException(status_code=409, detail="该问题已经提交，请稍候查看回答")
+            raise HTTPException(status_code=429, detail=f"今日 AI 问答次数已用完（上限 {usage.get('limit', 0)} 次）")
+        billing_store.confirm_usage(qa_request_key, job_id=job_id)
 
     data = _qa_input(job, payload, _require_subtitle_segments(job))
     loop = asyncio.get_running_loop()
@@ -357,9 +421,9 @@ async def ask_question(job_id: str, payload: QARequest) -> StreamingResponse:
 
 
 @router.get("/jobs/{job_id}/qa", response_model=list[QAMessage], summary="读取问答会话")
-async def get_conversation(job_id: str) -> list[QAMessage]:
+async def get_conversation(job_id: str, request: Request = None) -> list[QAMessage]:
     """返回该任务已保存的问答记录，按时间正序。"""
-    job = _require_summary_job(job_id)
+    job = _require_summary_job(job_id, request)
     messages: list[QAMessage] = []
     for item in registry.conversation(job):
         role = str(item.get("role") or "")
@@ -372,9 +436,9 @@ async def get_conversation(job_id: str) -> list[QAMessage]:
 
 
 @router.delete("/jobs/{job_id}/qa", response_model=ActionResponse, summary="清空问答会话")
-async def clear_conversation(job_id: str) -> ActionResponse:
+async def clear_conversation(job_id: str, request: Request = None) -> ActionResponse:
     """清空该任务的问答记录。"""
-    job = _require_summary_job(job_id)
+    job = _require_summary_job(job_id, request)
     registry.clear_conversation(job)
     return ActionResponse(ok=True, message="对话已清空")
 
@@ -385,13 +449,13 @@ async def clear_conversation(job_id: str) -> ActionResponse:
 
 
 @router.get("/jobs/{job_id}/mindmap", response_model=MindmapResult, summary="读取已生成的思维导图")
-async def get_mindmap(job_id: str) -> MindmapResult:
+async def get_mindmap(job_id: str, request: Request = None) -> MindmapResult:
     """只读缓存。
 
     刻意不让 GET 触发生成：一次导图生成要调用模型、耗时数十秒，
     挂在 GET 上既不符合语义，也容易在反向代理或浏览器重试时被重复触发。
     """
-    job = _require_summary_job(job_id)
+    job = _require_summary_job(job_id, request)
     _require_ready_summary(job)
 
     result = registry.mindmap_result(job)
@@ -401,13 +465,13 @@ async def get_mindmap(job_id: str) -> MindmapResult:
 
 
 @router.post("/jobs/{job_id}/mindmap", response_model=MindmapResult, summary="生成思维导图")
-async def create_mindmap(job_id: str) -> MindmapResult:
+async def create_mindmap(job_id: str, request: Request = None) -> MindmapResult:
     """按需生成一次思维导图，之后直接返回缓存结果。
 
     幂等：已生成过就直接返回，不重复消耗模型额度；并发请求由任务上的锁串行化，
     第二个请求会等第一个跑完后拿到同一份结果。
     """
-    job = _require_summary_job(job_id)
+    job = _require_summary_job(job_id, request)
     result = _require_ready_summary(job)
 
     if not is_configured():
@@ -420,12 +484,23 @@ async def create_mindmap(job_id: str) -> MindmapResult:
     if cached is not None:
         return cached
 
-    request = job.summary_request or {}
+    if request is not None:
+        user = auth.get_current_user_from_request(request)
+        mindmap_request_key = f"mindmap-{job_id}"
+        allowed, usage = billing_store.reserve_usage(
+            str(user["id"]), action="mindmap", request_key=mindmap_request_key, job_id=job_id,
+        )
+        if not allowed and not usage.get("duplicate"):
+            raise HTTPException(status_code=429, detail=f"今日思维导图生成次数已用完（上限 {usage.get('limit', 0)} 次）")
+        if allowed:
+            billing_store.confirm_usage(mindmap_request_key, job_id=job_id)
+
+    request_data = job.summary_request or {}
     data = MindmapInput(
         segments=_to_segments(result.segments),
         title=job.title,
-        duration=request.get("duration"),
-        uploader=request.get("uploader"),
+        duration=request_data.get("duration"),
+        uploader=request_data.get("uploader"),
     )
 
     def generate() -> MindmapResult:

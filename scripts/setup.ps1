@@ -178,31 +178,7 @@ if ($SkipFrontend) {
 }
 
 # --------------------------------------------------------------------------
-# 6. 检查 YouTube JavaScript runtime
-# --------------------------------------------------------------------------
-Write-Step "检查 YouTube JavaScript runtime"
-$deno = Get-Command "deno" -ErrorAction SilentlyContinue
-$node = Get-Command "node" -ErrorAction SilentlyContinue
-if ($deno) {
-    $denoVersion = & deno --version 2>&1 | Select-Object -First 1
-    Write-Ok "检测到 Deno（$denoVersion），YouTube EJS 可用"
-} elseif ($node) {
-    $nodeVersion = (& node --version 2>&1).ToString().Trim()
-    $nodeMajor = 0
-    if ($nodeVersion -match '^v(\d+)') {
-        $nodeMajor = [int]$Matches[1]
-    }
-    if ($nodeMajor -ge 22) {
-        Write-Ok "检测到 Node（$nodeVersion），YouTube EJS 可用"
-    } else {
-        Write-Warn "检测到 Node（$nodeVersion），但 yt-dlp YouTube EJS 需要 Node 22+，请升级 Node。"
-    }
-} else {
-    Write-Warn "未检测到 Deno 或 Node。YouTube 解析需要 JavaScript runtime，请安装 Node 22+ 或 Deno 2.3+。"
-}
-
-# --------------------------------------------------------------------------
-# 7. 检查抖音取流所需的本机浏览器
+# 6. 检查抖音取流所需的本机浏览器
 # --------------------------------------------------------------------------
 Write-Step "检查抖音取流浏览器"
 

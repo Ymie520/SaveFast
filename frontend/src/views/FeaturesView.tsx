@@ -74,7 +74,7 @@ export function FeaturesView() {
         </div>
         <div className="border-l-2 border-brand/30 pl-4 text-sm leading-relaxed text-secondary">
           <Badge tone="accent">当前版本</Badge>
-          <p className="mt-2">无需注册即可解析、下载和使用已经接入的字幕与 AI 能力。</p>
+        <p className="mt-2">登录后按北京时间使用每日功能次数，Plus 与 Pro 提供更高额度。</p>
         </div>
       </div>
 

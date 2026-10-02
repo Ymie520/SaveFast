@@ -99,7 +99,10 @@ export function JobsPanel({ onGoParse }: JobsPanelProps) {
 
     <div className="mt-6 space-y-4">
       {loading && [0, 1, 2].map((i) => <Skeleton key={i} className="h-32 w-full rounded-2xl" />)}
-      {!loading && visible.map((job) => <JobCard key={job.id} job={job} compact onChanged={() => void refresh()} />)}
+      {!loading && visible.filter((job) => job.kind !== 'summary' || !visible.some((candidate) => candidate.kind === 'download' && candidate.url === job.url)).map((job) => {
+        const linkedSummary = job.kind === 'download' ? visible.find((candidate) => candidate.kind === 'summary' && candidate.url === job.url) : undefined
+        return <JobCard key={job.id} job={job} linkedJob={linkedSummary} compact onChanged={() => void refresh()} />
+      })}
       {!loading && visible.length === 0 && (
         <EmptyState
           icon={<Inbox className="size-6" />}

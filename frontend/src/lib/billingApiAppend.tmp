@@ -1,0 +1,53 @@
+
+
+/** 注册账号并发送邮箱验证邮件。 */
+export function register(payload: RegisterRequest): Promise<AuthMessageResponse> {
+  return request<AuthMessageResponse>('/auth/register', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+/** 登录并接收 HttpOnly 会话 Cookie。 */
+export function login(payload: LoginRequest): Promise<CurrentUserResponse> {
+  return request<CurrentUserResponse>('/auth/login', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+export function logout(): Promise<ActionResponse> {
+  return request<ActionResponse>('/auth/logout', { method: 'POST' })
+}
+
+export function getCurrentUser(signal?: AbortSignal): Promise<CurrentUserResponse> {
+  return request<CurrentUserResponse>('/auth/me', { signal })
+}
+
+export function verifyEmail(token: string): Promise<AuthMessageResponse> {
+  return request<AuthMessageResponse>('/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) })
+}
+
+export function forgotPassword(email: string): Promise<AuthMessageResponse> {
+  return request<AuthMessageResponse>('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) })
+}
+
+export function resetPassword(token: string, password: string, passwordConfirm: string): Promise<AuthMessageResponse> {
+  return request<AuthMessageResponse>('/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify({ token, password, password_confirm: passwordConfirm }),
+  })
+}
+
+export function getPlans(signal?: AbortSignal): Promise<PlanInfo[]> {
+  return request<PlanInfo[]>('/billing/plans', { signal })
+}
+
+export function getBillingMe(signal?: AbortSignal): Promise<BillingMeResponse> {
+  return request<BillingMeResponse>('/billing/me', { signal })
+}
+
+export function createCheckout(plan: 'plus' | 'pro', checkoutAttemptId: string): Promise<CheckoutResponse> {
+  return request<CheckoutResponse>('/billing/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ plan, checkout_attempt_id: checkoutAttemptId }),
+  })
+}
+
+export function getBillingStatus(purchaseId: string, signal?: AbortSignal): Promise<BillingStatusResponse> {
+  return request<BillingStatusResponse>(`/billing/status/${encodeURIComponent(purchaseId)}`, { signal })
+}

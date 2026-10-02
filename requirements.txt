@@ -4,8 +4,6 @@
 
 # 核心: 视频解析与下载引擎 (以库方式 import, 不修改其源码)
 yt-dlp==2026.8.19
-# YouTube 完整解析需要匹配版本的 EJS 脚本和 JavaScript runtime。
-yt-dlp-ejs==0.8.0
 # 抖音网页接口需要浏览器模拟请求；yt-dlp 的 impersonate 支持由此可选依赖提供。
 curl-cffi>=0.16.3
 # 抖音解析适配器：抖音详情接口要求页面脚本签名，纯 HTTP 客户端会被 WAF 拦截成空响应，
@@ -25,6 +23,12 @@ pydantic-settings==2.15.0
 #   if not self.probe_available and not self.available: raise PostProcessingError
 # imageio-ffmpeg 只有 ffmpeg.exe 缺 ffprobe.exe, 会直接报错, 因此不使用
 static-ffmpeg==3.0
+
+# 密码哈希
+argon2-cffi>=25.1.0
+
+# Stripe 支付
+stripe>=16.0.0
 
 # 表单与文件上传支持
 python-multipart==0.0.32

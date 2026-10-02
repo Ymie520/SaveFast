@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import tempfile
+import shutil
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -26,6 +28,7 @@ from fastapi import HTTPException  # noqa: E402
 from fastapi.responses import StreamingResponse  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
+from backend import auth, database
 from backend import jobs as jobs_module  # noqa: E402
 from backend import ytdlp_service  # noqa: E402
 from backend.config import settings  # noqa: E402
@@ -53,6 +56,16 @@ failures: list[str] = []
 checks = 0
 # 本次运行创建的任务，结束时统一清理，避免在 summaries/ 下留垃圾
 created_job_ids: list[str] = []
+
+
+class FakeRequest:
+    def __init__(self, token: str) -> None:
+        self.cookies = {settings.session_cookie_name: token}
+        self.headers = {}
+        self.client = type("Client", (), {"host": "127.0.0.1"})()
+
+
+TEST_REQUEST: FakeRequest
 
 # 假字幕总时长：300 句 × 2 秒
 FAKE_DURATION = 600
@@ -195,7 +208,7 @@ def wait_terminal(job, timeout: float = 40.0) -> None:
 
 def make_summary_job(url: str = "https://example.com/video/qa") -> str:
     """建一个已完成的总结任务，返回 job_id。"""
-    created = asyncio.run(summaries_router.create_summary(SummaryRequest(url=url, title="测试视频标题")))
+    created = asyncio.run(summaries_router.create_summary(SummaryRequest(url=url, title="测试视频标题"), TEST_REQUEST))
     created_job_ids.append(created.job_id)
     job = jobs_module.registry.get(created.job_id)
     wait_terminal(job)
@@ -243,6 +256,7 @@ def ask(job_id: str, question: str, history: list[QAMessage] | None = None) -> d
         response = await summaries_router.ask_question(
             job_id,
             QARequest(question=question, history=history or []),
+            TEST_REQUEST,
         )
         return await drain_stream(response)
 
@@ -317,7 +331,7 @@ def test_qa_flow() -> None:
     check("".join(outcome["deltas"]), "增量内容非空")
 
     print("\n三、问答会话落盘")
-    conversation = asyncio.run(summaries_router.get_conversation(job_id))
+    conversation = asyncio.run(summaries_router.get_conversation(job_id, TEST_REQUEST))
     check(len(conversation) == 2, f"一轮对话落盘 2 条（实际 {len(conversation)}）")
     check(conversation[0].role == "user", "第一条是提问")
     check(conversation[1].role == "assistant", "第二条是回答")
@@ -330,14 +344,14 @@ def test_qa_flow() -> None:
     job = jobs_module.registry.get(job_id)
     with job._lock:
         job.conversation = None
-    reloaded = asyncio.run(summaries_router.get_conversation(job_id))
+    reloaded = asyncio.run(summaries_router.get_conversation(job_id, TEST_REQUEST))
     check(len(reloaded) == 2, "清空内存后能从 qa.json 冷读会话")
 
     print("\n四、多轮追问")
     history = [QAMessage(role="user", content="副歌什么时候出现？"), QAMessage(role="assistant", content=answer)]
     outcome2 = ask(job_id, "那第二段呢？", history)
     check(outcome2["error"] is None and outcome2["answer"], "第二轮拿到回答")
-    after = asyncio.run(summaries_router.get_conversation(job_id))
+    after = asyncio.run(summaries_router.get_conversation(job_id, TEST_REQUEST))
     check(len(after) == 4, f"两轮共 4 条（实际 {len(after)}）")
 
     qa_calls = [call for call in llm_calls if call["kind"] == "qa"]
@@ -402,7 +416,7 @@ def _last_job_id() -> str:
 def test_state_guards() -> None:
     print("\n七、状态与类型校验")
 
-    expect_http(404, lambda: asyncio.run(summaries_router.get_conversation("not-exist")), "不存在的任务返回 404")
+    expect_http(404, lambda: asyncio.run(summaries_router.get_conversation("not-exist", TEST_REQUEST)), "不存在的任务返回 404")
 
     # 非总结任务：给下载函数打桩，避免真的去访问网络
     def fake_download(*args, **kwargs):
@@ -418,23 +432,24 @@ def test_state_guards() -> None:
             kind=JobKind.DOWNLOAD,
         )
         created_job_ids.append(download_job.id)
+        database.assign_job_owner(download_job.id, "qa-test-user")
         wait_terminal(download_job)
         check(download_job.snapshot().status is JobStatus.ERROR, "桩下载任务已进入终态")
         expect_http(
             409,
-            lambda: asyncio.run(summaries_router.get_conversation(download_job.id)),
+            lambda: asyncio.run(summaries_router.get_conversation(download_job.id, TEST_REQUEST)),
             "下载任务不能当总结任务用",
         )
         expect_http(
             409,
             lambda: asyncio.run(
-                summaries_router.ask_question(download_job.id, QARequest(question="你好"))
+                summaries_router.ask_question(download_job.id, QARequest(question="你好"), TEST_REQUEST)
             ),
             "下载任务不能提问",
         )
         expect_http(
             409,
-            lambda: asyncio.run(summaries_router.create_mindmap(download_job.id)),
+            lambda: asyncio.run(summaries_router.create_mindmap(download_job.id, TEST_REQUEST)),
             "下载任务不能生成导图",
         )
     finally:
@@ -444,7 +459,7 @@ def test_state_guards() -> None:
     llm_reply_mode["delay"] = 1.2
     try:
         created = asyncio.run(
-            summaries_router.create_summary(SummaryRequest(url="https://example.com/video/slow"))
+            summaries_router.create_summary(SummaryRequest(url="https://example.com/video/slow"), TEST_REQUEST)
         )
         created_job_ids.append(created.job_id)
         slow_job = jobs_module.registry.get(created.job_id)
@@ -454,7 +469,7 @@ def test_state_guards() -> None:
         expect_http(
             409,
             lambda: asyncio.run(
-                summaries_router.ask_question(created.job_id, QARequest(question="你好"))
+                summaries_router.ask_question(created.job_id, QARequest(question="你好"), TEST_REQUEST)
             ),
             "任务没跑完时不能提问",
         )
@@ -479,7 +494,7 @@ def test_state_guards() -> None:
         expect_http(410, lambda: asyncio.run(summaries_router.get_summary(job_id)), "结果文件丢失时返回 410")
         expect_http(
             410,
-            lambda: asyncio.run(summaries_router.ask_question(job_id, QARequest(question="你好"))),
+            lambda: asyncio.run(summaries_router.ask_question(job_id, QARequest(question="你好"), TEST_REQUEST)),
             "结果文件丢失时不能提问",
         )
     finally:
@@ -495,7 +510,7 @@ def test_mindmap() -> None:
     expect_http(404, lambda: asyncio.run(summaries_router.get_mindmap(job_id)), "未生成时返回 404")
 
     before = len([call for call in llm_calls if call["kind"] == "mindmap"])
-    mindmap = asyncio.run(summaries_router.create_mindmap(job_id))
+    mindmap = asyncio.run(summaries_router.create_mindmap(job_id, TEST_REQUEST))
     after = len([call for call in llm_calls if call["kind"] == "mindmap"])
     check(after - before == 1, "生成时调用了一次模型")
 
@@ -513,7 +528,7 @@ def test_mindmap() -> None:
 
     print("\n九、思维导图：缓存与冷读")
     before = len([call for call in llm_calls if call["kind"] == "mindmap"])
-    cached = asyncio.run(summaries_router.create_mindmap(job_id))
+    cached = asyncio.run(summaries_router.create_mindmap(job_id, TEST_REQUEST))
     after = len([call for call in llm_calls if call["kind"] == "mindmap"])
     check(after == before, "重复生成不再调用模型（幂等）")
     check(cached.root.title == mindmap.root.title, "返回同一份缓存")
@@ -530,8 +545,8 @@ def test_mindmap() -> None:
 
     async def generate_twice():
         return await asyncio.gather(
-            summaries_router.create_mindmap(job_with_many),
-            summaries_router.create_mindmap(job_with_many),
+            summaries_router.create_mindmap(job_with_many, TEST_REQUEST),
+            summaries_router.create_mindmap(job_with_many, TEST_REQUEST),
         )
 
     first, second = asyncio.run(generate_twice())
@@ -566,14 +581,14 @@ def test_mindmap() -> None:
     llm_reply_mode["mindmap_broken"] = True
     try:
         job_bad = make_summary_job("https://example.com/video/bad-mindmap")
-        expect_http(502, lambda: asyncio.run(summaries_router.create_mindmap(job_bad)), "导图无法解析时返回 502")
+        expect_http(502, lambda: asyncio.run(summaries_router.create_mindmap(job_bad, TEST_REQUEST)), "导图无法解析时返回 502")
     finally:
         llm_reply_mode["mindmap_broken"] = False
 
     print("\n十二、清空会话")
-    outcome = asyncio.run(summaries_router.clear_conversation(job_id))
+    outcome = asyncio.run(summaries_router.clear_conversation(job_id, TEST_REQUEST))
     check(outcome.ok is True, "清空返回成功")
-    remaining = asyncio.run(summaries_router.get_conversation(job_id))
+    remaining = asyncio.run(summaries_router.get_conversation(job_id, TEST_REQUEST))
     check(remaining == [], "清空后会话为空")
 
 
@@ -585,7 +600,7 @@ def test_qa_failure() -> None:
         outcome = ask(job_id, "你好")
         check(outcome["error"] is not None, "模型返回空内容时给出错误帧")
         check(outcome["answer"] is None, "失败时不会有完成帧")
-        conversation = asyncio.run(summaries_router.get_conversation(job_id))
+        conversation = asyncio.run(summaries_router.get_conversation(job_id, TEST_REQUEST))
         check(conversation == [], "失败的一轮不会写进会话")
     finally:
         llm_reply_mode["mode"] = "normal"
@@ -614,6 +629,18 @@ def test_prompt_shape() -> None:
 
 
 def main() -> int:
+    global TEST_REQUEST
+    old_database = settings.database_path
+    temp_database_dir = Path(tempfile.mkdtemp(prefix="savefast-qa-test-"))
+    settings.database_path = temp_database_dir / "qa.sqlite3"
+    database.init_db()
+    database.create_user(user_id="qa-test-user", email="qa-test@example.com", password_hash=auth.hash_password("password"))
+    database.create_user(user_id="qa-test-pro", email="qa-test-pro@example.com", password_hash=auth.hash_password("password"))
+    from backend import billing_store
+    billing_store.create_purchase(purchase_id="qa-test-purchase", user_id="qa-test-user", plan="pro", amount=4900, currency="cny", checkout_attempt_id="qa-test-attempt", idempotency_key="qa-test-idem")
+    billing_store.fulfill_purchase("qa-test-purchase", session_id="qa-test-session", payment_intent_id="qa-test-payment")
+    token, _ = auth.create_session("qa-test-user")
+    TEST_REQUEST = FakeRequest(token)
     print("AI 问答与思维导图回归测试（本地假模型 + 假字幕，无需联网）")
 
     server = HTTPServer(("127.0.0.1", 0), _LLMHandler)
@@ -643,6 +670,8 @@ def main() -> int:
         settings.dashscope_api_key = original_key
         ytdlp_service.extract_best_subtitle = original_extract
         server.shutdown()
+        settings.database_path = old_database
+        shutil.rmtree(temp_database_dir, ignore_errors=True)
 
     print(f"\n共 {checks} 项检查，失败 {len(failures)} 项")
     for item in failures:

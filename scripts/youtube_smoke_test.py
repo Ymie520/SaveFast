@@ -1,13 +1,11 @@
-"""YouTube 解析与下载冒烟测试。
+"""YouTube 通用 yt-dlp 解析与下载冒烟测试。
 
 用法：
     .venv/Scripts/python.exe scripts/youtube_smoke_test.py
-
-该脚本会访问公开测试视频并执行元数据解析。传入 --download 时还会下载
-低清晰度 MP4，完成后自动删除临时目录：
     .venv/Scripts/python.exe scripts/youtube_smoke_test.py --download
 
-脚本需要网络、yt-dlp-ejs 和 Node/Deno；不作为离线回归测试的一部分。
+该脚本需要网络访问 YouTube。它只验证参考项目采用的普通 yt-dlp 路径，
+不依赖 PO Token Provider、第三方解析服务或额外 JavaScript runtime。
 """
 
 from __future__ import annotations
@@ -29,8 +27,8 @@ TEST_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="验证 SaveFast 的 YouTube 解析与下载")
-    parser.add_argument("--download", action="store_true", help="额外下载 360p 测试文件")
+    parser = argparse.ArgumentParser(description="验证 SaveFast 的 YouTube 通用解析与下载")
+    parser.add_argument("--download", action="store_true", help="额外下载低清晰度测试文件")
     args = parser.parse_args()
 
     result = probe(TEST_URL)
@@ -43,16 +41,20 @@ def main() -> None:
 
     output_dir = Path(tempfile.mkdtemp(prefix="vidgrab-youtube-smoke-"))
     try:
-        # 18 是 YouTube 常见的 360p MP4 测试格式；服务层会自动处理音频回退。
+        format_id = next(
+            (item.id for item in result.formats if item.height and item.height <= 360),
+            "__best__",
+        )
         downloaded = download(
             TEST_URL,
-            "18",
+            format_id,
             output_dir,
             cancel_event=threading.Event(),
             on_progress=lambda info: None,
         )
         path = Path(downloaded.filepath)
-        assert path.is_file() and path.stat().st_size > 0
+        if not path.is_file() or path.stat().st_size == 0:
+            raise RuntimeError("下载完成但输出文件无效")
         print(f"下载成功：{path.name}（{downloaded.filesize} 字节）")
     finally:
         shutil.rmtree(output_dir, ignore_errors=True)

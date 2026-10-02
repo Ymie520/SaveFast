@@ -1,0 +1,9 @@
+INFO:     Started server process [59672]
+INFO:     Waiting for application startup.
+2026-09-29 23:41:22,350 [INFO] backend.main: VidGrab v0.1.0 启动中…
+2026-09-29 23:41:22,744 [INFO] backend.ffmpeg_env: 使用 static-ffmpeg 提供的二进制: D:\xY-vid-summarizer\.venv\Lib\site-packages\static_ffmpeg\bin\win32\ffmpeg.exe
+2026-09-29 23:41:22,745 [INFO] backend.ffmpeg_env: ffmpeg 就绪 [static-ffmpeg] ffmpeg=D:\xY-vid-summarizer\.venv\Lib\site-packages\static_ffmpeg\bin\win32\ffmpeg.exe ffprobe=D:\xY-vid-summarizer\.venv\Lib\site-packages\static_ffmpeg\bin\win32\ffprobe.exe
+2026-09-29 23:41:22,770 [INFO] backend.jobs: 任务注册表就绪，并发数=2，已加载 7 条历史任务
+2026-09-29 23:41:22,770 [INFO] backend.main: 服务就绪：http://127.0.0.1:8000  (API 文档 /docs)
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)

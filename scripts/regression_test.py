@@ -23,12 +23,22 @@ if str(PROJECT_ROOT) not in sys.path:
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from backend import auth, database
 from backend import ytdlp_service
 from backend.config import settings
 from backend.jobs import JobRegistry
 from backend.main import health
 from backend.models import JobMode, ParseRequest, SubtitleRequest
 from backend.routers import parse as parse_router
+
+
+class FakeRequest:
+    def __init__(self, token: str) -> None:
+        self.cookies = {settings.session_cookie_name: token}
+        self.client = type("Client", (), {"host": "127.0.0.1"})()
+
+
+TEST_REQUEST: FakeRequest
 
 
 async def test_parse_timeout() -> None:
@@ -45,7 +55,7 @@ async def test_parse_timeout() -> None:
     started = time.perf_counter()
     try:
         try:
-            await parse_router.parse_video(ParseRequest(url="https://example.com/video"))
+            await parse_router.parse_video(ParseRequest(url="https://example.com/video"), TEST_REQUEST)
         except HTTPException as exc:
             assert exc.status_code == 504, exc.detail
             assert "超时" in exc.detail
@@ -55,6 +65,85 @@ async def test_parse_timeout() -> None:
     finally:
         parse_router.probe = original_probe
         settings.parse_timeout = original_timeout
+
+
+def test_youtube_uses_common_ytdlp_path() -> None:
+    """YouTube 应走通用 yt-dlp 解析路径，而不是停用或 Provider 分支。"""
+    original_extract_info = ytdlp_service.YoutubeDL.extract_info
+    captured: dict = {}
+
+    def fake_extract_info(self, url, download=False):
+        captured["url"] = url
+        captured["download"] = download
+        captured["opts"] = dict(self.params)
+        return {
+            "id": "youtube-test",
+            "title": "测试视频",
+            "duration": 12,
+            "extractor_key": "Youtube",
+            "webpage_url": url,
+            "formats": [
+                {"format_id": "18", "ext": "mp4", "height": 360, "width": 640, "vcodec": "avc1", "acodec": "mp4a"},
+            ],
+            "subtitles": {},
+            "automatic_captions": {},
+        }
+
+    ytdlp_service.YoutubeDL.extract_info = fake_extract_info
+    try:
+        result = ytdlp_service.probe("https://www.youtube.com/watch?v=test")
+        assert result.platform == "Youtube"
+        assert captured["download"] is False
+        assert captured["opts"].get("noplaylist") is True
+        assert "extractor_args" not in captured["opts"]
+    finally:
+        ytdlp_service.YoutubeDL.extract_info = original_extract_info
+
+
+def test_youtube_cached_subtitle_reuse() -> None:
+    """解析后紧接总结时应复用字幕 URL，避免再次触发 YouTube 提取器限流。"""
+    original_extract_info = ytdlp_service.YoutubeDL.extract_info
+    original_urlopen = ytdlp_service.urlopen
+    ytdlp_service._youtube_info_cache.clear()
+    calls = {"extract": 0}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit=-1):
+            return b"WEBVTT\\n\\n00:00:00.000 --> 00:00:01.000\\nhello\\n"
+
+    def fake_extract_info(self, url, download=False):
+        calls["extract"] += 1
+        return {
+            "id": "youtube-test",
+            "title": "测试视频",
+            "duration": 12,
+            "extractor_key": "Youtube",
+            "webpage_url": url,
+            "formats": [
+                {"format_id": "18", "ext": "mp4", "height": 360, "width": 640, "vcodec": "avc1", "acodec": "mp4a"},
+            ],
+            "subtitles": {"en": [{"ext": "vtt", "url": "https://subtitle.example.test/en.vtt"}]},
+            "automatic_captions": {},
+        }
+
+    ytdlp_service.YoutubeDL.extract_info = fake_extract_info
+    ytdlp_service.urlopen = lambda request, timeout=30: FakeResponse()
+    try:
+        url = "https://www.youtube.com/watch?v=cached-test"
+        ytdlp_service.probe(url)
+        result = ytdlp_service.extract_subtitle(url, "en", False, "vtt")
+        assert result.content.startswith("WEBVTT")
+        assert calls["extract"] == 1, "字幕读取不应再次调用 yt-dlp 提取器"
+    finally:
+        ytdlp_service.YoutubeDL.extract_info = original_extract_info
+        ytdlp_service.urlopen = original_urlopen
+        ytdlp_service._youtube_info_cache.clear()
 
 
 def test_delete_race() -> None:
@@ -144,6 +233,16 @@ def test_subtitle_file_pick() -> None:
 
 
 async def main() -> None:
+    global TEST_REQUEST
+    old_database = settings.database_path
+    temp_database_dir = Path(tempfile.mkdtemp(prefix="savefast-regression-test-"))
+    settings.database_path = temp_database_dir / "regression.sqlite3"
+    database.init_db()
+    database.create_user(user_id="regression-user", email="regression@example.com", password_hash=auth.hash_password("password"))
+    token, _ = auth.create_session("regression-user")
+    TEST_REQUEST = FakeRequest(token)
+    test_youtube_uses_common_ytdlp_path()
+    test_youtube_cached_subtitle_reuse()
     await test_parse_timeout()
     test_delete_race()
     test_subtitle_file_pick()
@@ -172,7 +271,9 @@ async def main() -> None:
     else:
         raise AssertionError("预期字幕格式校验失败")
 
-    print("回归测试通过：解析超时、删除竞态、字幕文件识别、健康状态、链接校验、字幕参数")
+    print("回归测试通过：YouTube 通用解析、解析超时、删除竞态、字幕文件识别、健康状态、链接校验、字幕参数")
+    settings.database_path = old_database
+    shutil.rmtree(temp_database_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
