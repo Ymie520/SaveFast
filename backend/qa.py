@@ -38,7 +38,31 @@ MAX_OUTPUT_TOKENS = 2048
 HISTORY_TURNS = 6
 
 # 引用时间点的写法：半角或全角方括号，允许 mm:ss 与 hh:mm:ss 两种粒度。
-_CITATION_RE = re.compile(r"[\[【]\s*(\d{1,3}):(\d{1,2})(?::(\d{1,2}))?\s*[\]】]")
+# 单个时间点的片段。第三段可选：两段为 mm:ss，三段为 hh:mm:ss。
+_TIME = r"(\d{1,3}):(\d{2})(?::(\d{2}))?"
+_TIME_RE = re.compile(_TIME)
+
+# 括号内可以是单点 [03:12]、区间 [03:12-03:40]、多点 [03:12, 05:40]。
+# 分隔符覆盖模型常见写法：连字符、波浪线、中文「至/到」、逗号、顿号、分号。
+_SEPARATOR = r"\s*(?:-|–|—|~|～|至|到|,|，|、|;|；)\s*"
+_BRACKET_GROUP = rf"[\[【]\s*{_TIME}(?:{_SEPARATOR}{_TIME})*\s*[\]】]"
+
+# 不带括号的裸时间点（"在 03:12 处"）。前后不能紧贴数字、冒号或方括号，
+# 避免把 hh:mm:ss 拆开，或重复处理已经在括号里的时间。
+_BARE_TIME = (
+    r"(?<![\d:：\[【])(?P<b1>\d{1,3}):(?P<b2>\d{2})(?::(?P<b3>\d{2}))?(?![\d:：\]】])"
+)
+
+# 先匹配括号组，再匹配裸时间；二者互斥，所以一次 sub 就能处理完。
+_CITATION_RE = re.compile(f"(?P<group>{_BRACKET_GROUP})|(?P<bare>{_BARE_TIME})")
+
+# 引用落在字幕之外时允许的最大偏差（秒）。模型引用某句话时给的时间常常落在
+# 段与段之间，几秒内的偏差可以放心吸附；超过这个距离说明大概率是编造的时间点，
+# 与其渲染成一个看似合法、实际指错位置的链接，不如直接去掉。
+CITATION_TOLERANCE_SECONDS = 15.0
+
+# 被删除引用的占位符，规整完空白后再整体清除
+_REMOVED = "\x00"
 
 SYSTEM_PROMPT = (
     "你是一个视频内容助手。用户会先给你一段带真实时间戳的视频字幕，"
@@ -47,7 +71,8 @@ SYSTEM_PROMPT = (
     "1. 只依据给定字幕作答。字幕里没有提到的内容，直接说「字幕里没有提到」，"
     "不要用你的背景知识补全，也不要臆测。\n"
     "2. 当你引用了视频里的具体位置时，在句子里写上时间点，格式为 [mm:ss]，"
-    "例如「作者在 [03:12] 提到……」。时间点必须来自给定字幕，不要自己编造。\n"
+    "例如「作者在 [03:12] 提到……」。一个方括号只写一个时间点，多处引用就分别写；"
+    "时间点必须来自给定字幕，不要自己编造。\n"
     "3. 回答要直接、具体，贴合用户问的角度；不要复述整段字幕，也不要把整份摘要重抄一遍。\n"
     "4. 全部使用简体中文，可以用简短的列表组织要点。\n"
     "5. 不要提及「字幕片段」「编号」「上下文」这类系统措辞，直接回答内容本身。"
@@ -109,55 +134,131 @@ def build_qa_messages(data: QAInput) -> list[dict[str, str]]:
     return messages
 
 
-def _citation_seconds(match: re.Match[str]) -> Optional[int]:
-    """把一条引用还原成秒数。三个捕获组分别是第一段、第二段、可选第三段。"""
-    first, second, third = match.group(1), match.group(2), match.group(3)
+def _time_seconds(first: str, second: str, third: Optional[str]) -> Optional[int]:
+    """把一个时间点还原成秒数。第三段缺省为 mm:ss，否则为 hh:mm:ss。
+
+    秒（以及 hh:mm:ss 里的分）必须小于 60，否则「12:75」这类不是时间的写法会被误当成引用。
+    """
     try:
         if third is None:
-            # mm:ss
+            if int(second) >= 60:
+                return None
             return int(first) * 60 + int(second)
-        # hh:mm:ss
+        if int(second) >= 60 or int(third) >= 60:
+            return None
         return int(first) * 3600 + int(second) * 60 + int(third)
     except (TypeError, ValueError):
         return None
 
 
-def _snap_to_segment(seconds: float, segments: list[Segment]) -> float:
-    """把秒数吸附到最近的语义段起点。
+def _resolve_citation(
+    seconds: float,
+    segments: list[Segment],
+    tolerance: float = CITATION_TOLERANCE_SECONDS,
+) -> Optional[float]:
+    """把引用吸附到字幕里真实存在的段落起点；偏差超过容差则返回 None。
 
-    模型引用某句话时给的时间往往落在段中间，而界面上可跳转的锚点是段落起点。
-    吸附之后，点开引用一定落在说到那句话的位置附近，而不是飘在两句之间。
+    落在某段之内：直接取该段起点。
+    落在段与段之间或视频两端之外：取距离最近的一段，距离按「到该段时间区间的距离」算，
+    超过 `tolerance` 视为编造，丢弃。
     """
     for segment in segments:
         if segment.start <= seconds <= segment.end:
             return segment.start
 
-    # 不在任何段内：取起点最接近的一段
-    nearest = min(segments, key=lambda item: abs(item.start - seconds))
+    def distance(segment: Segment) -> float:
+        if seconds < segment.start:
+            return segment.start - seconds
+        return seconds - segment.end
+
+    nearest = min(segments, key=distance)
+    if distance(nearest) > tolerance:
+        return None
     return nearest.start
 
 
 def normalize_citations(text: str, segments: list[Segment]) -> str:
     """校验并规整回答里的时间引用。
 
-    - 落在视频时长之外的引用直接删掉（模型编造的时间点不该被渲染成可点击链接）
-    - 落在时长之内的引用吸附到最近的语义段起点，并统一成 mm:ss / hh:mm:ss
+    识别四种写法：`[03:12]`、区间 `[03:12-03:40]`、多点 `[03:12, 05:40]`，
+    以及不带括号的 `03:12`。规整规则：
+
+    - 每个时间点各自校验并吸附到最近字幕段起点，统一输出为 `[mm:ss]`；
+    - 区间拆成两个独立的时间点，用 `-` 连接；多点用 `、` 连接；吸附后重复的点只保留一个；
+    - 超出容差（含越界）的括号引用整体删除，并清理遗留的多余空格与孤立标点；
+    - 不带括号的裸时间只有落在某个字幕段之内才改写；否则可能只是正文里的普通钟点
+      （如「下午 3:30」），保持原样不动。
     """
     if not text or not segments:
         return text
 
-    last_end = segments[-1].end + 1.0
-
     def replace(match: re.Match[str]) -> str:
-        seconds = _citation_seconds(match)
-        if seconds is None:
-            return ""
-        if seconds < 0 or seconds > last_end:
-            logger.debug("丢弃越界的时间引用：%s", match.group(0))
-            return ""
-        return f"[{format_timestamp(_snap_to_segment(seconds, segments))}]"
+        if match.group("bare") is not None:
+            first, second, third = match.group("b1"), match.group("b2"), match.group("b3")
+            seconds = _time_seconds(first, second, third)
+            if seconds is None:
+                return match.group(0)
+            snapped = _resolve_citation(seconds, segments, tolerance=0.0)
+            if snapped is None:
+                # 裸时间不一定是引用（可能是「下午 3:30」这类钟点），不在任何字幕段内就不碰
+                return match.group(0)
+            return f"[{format_timestamp(snapped)}]"
 
-    return _CITATION_RE.sub(replace, text)
+        raw = match.group("group")
+        # 保留括号内各时间点之间的分隔符，用来判断是区间还是多点
+        body = raw[1:-1]
+        times = list(_TIME_RE.finditer(body))
+        stamps: list[str] = []
+        valid_count = 0
+        for item in times:
+            seconds = _time_seconds(item.group(1), item.group(2), item.group(3))
+            if seconds is None:
+                continue
+            valid_count += 1
+            snapped = _resolve_citation(seconds, segments)
+            if snapped is None:
+                logger.debug("丢弃超出容差的时间引用：%s", item.group(0))
+                continue
+            stamp = format_timestamp(snapped)
+            if stamp not in stamps:
+                stamps.append(stamp)
+
+        if valid_count == 0:
+            # 括号里根本不是合法时间（如 [12:75]），不是引用，保持原样
+            return raw
+        if not stamps:
+            return _REMOVED
+
+        is_range = len(times) == 2 and re.search(r"-|–|—|~|～|至|到", body[times[0].end() : times[1].start()])
+        joiner = "-" if is_range else "、"
+        return joiner.join(f"[{stamp}]" for stamp in stamps)
+
+    result = _CITATION_RE.sub(replace, text)
+    if _REMOVED not in result:
+        return result
+    return _tidy_removed(result)
+
+
+def _tidy_removed(text: str) -> str:
+    """清理被删除引用留下的痕迹：空的粗体壳、多余空格、紧贴标点或行首行尾的空格。"""
+    # 模型常把引用写成 **[03:12]**，引用没了，只剩空的粗体标记
+    text = re.sub(r"\*{2}[ \t]*\x00[ \t]*\*{2}", _REMOVED, text)
+
+    # 行首、行尾、标点前的占位符连同空白一起删掉
+    text = re.sub(r"^[ \t]*\x00(?:[ \t]*\x00)*[ \t]*", "", text, flags=re.M)
+    text = re.sub(
+        r"[ \t]*\x00(?:[ \t]*\x00)*[ \t]*(?=$|[\n，。！？；：、,.!?;:）)】」』])",
+        "",
+        text,
+        flags=re.M,
+    )
+
+    # 其余位于句子中间：原来两侧有空白就保留一个空格，紧贴汉字的则直接并拢
+    def join(match: re.Match[str]) -> str:
+        return " " if re.search(r"[ \t]", match.group(0)) else ""
+
+    text = re.sub(r"[ \t]*\x00(?:[ \t]*\x00)*[ \t]*", join, text)
+    return text.replace(_REMOVED, "")
 
 
 def run_qa(

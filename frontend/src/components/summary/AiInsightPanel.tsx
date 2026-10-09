@@ -50,7 +50,14 @@ import {
 } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { downloadSubtitle, type SubtitleExportFormat } from '@/lib/subtitleExport'
-import { buildTimestampUrl, formatStamp, splitCitations } from '@/lib/timestamp'
+import {
+  NO_JUMP_HINT,
+  buildTimestampUrl,
+  formatStamp,
+  normalizeCitations,
+  splitCitations,
+  type TimedSegment,
+} from '@/lib/timestamp'
 import type { JobDetail, JobSubtitle, MindmapResult, QAMessage, SummaryResult } from '@/lib/types'
 import { STATUS_LABELS, isCancellable } from '@/lib/useJobStream'
 
@@ -222,7 +229,7 @@ export function AiInsightPanel({
             {tab === 'mindmap' && (result ? (
               <MindmapTab mindmap={mindmap} loading={mapLoading} error={mindmapError} subtitleLanguage={result.subtitle_language} title={job?.title ?? '视频'} onRetry={() => { mapRequested.current = false; void loadMindmap() }} />
             ) : <p className="text-sm text-secondary">总结完成后会自动生成思维导图，请稍候。</p>)}
-            {tab === 'qa' && (result ? <QaTab jobId={jobId} videoUrl={videoUrl} title={job?.title ?? ''} /> : <p className="text-sm text-secondary">总结完成后即可围绕视频字幕提问。</p>)}
+            {tab === 'qa' && (result ? <QaTab jobId={jobId} videoUrl={videoUrl} title={job?.title ?? ''} segments={subtitle?.segments ?? result.segments} /> : <p className="text-sm text-secondary">总结完成后即可围绕视频字幕提问。</p>)}
           </div>
         </>
       ) : (
@@ -457,7 +464,12 @@ function ChapterRow({
             {label}
           </a>
         ) : (
-          <span className="inline-block px-1.5 py-0.5 font-mono text-xs text-muted">{label}</span>
+          <span
+            title={NO_JUMP_HINT}
+            className="inline-block cursor-help px-1.5 py-0.5 font-mono text-xs text-muted"
+          >
+            {label}
+          </span>
         )}
       </div>
       <div className="min-w-0 flex-1">
@@ -574,7 +586,7 @@ function TranscriptTab({ subtitle, error, pending, videoUrl, title }: { subtitle
             const link = buildTimestampUrl(videoUrl, segment.start)
             const label = formatStamp(segment.start)
             return <div key={`${segment.start}-${index}`} className="flex gap-3 text-xs">
-              {link ? <a href={link} target="_blank" rel="noreferrer noopener" className="w-14 shrink-0 pt-0.5 text-right font-mono text-brand hover:underline">{label}</a> : <span className="w-14 shrink-0 pt-0.5 text-right font-mono text-muted">{label}</span>}
+              {link ? <a href={link} target="_blank" rel="noreferrer noopener" className="w-14 shrink-0 pt-0.5 text-right font-mono text-brand hover:underline">{label}</a> : <span title={NO_JUMP_HINT} className="w-14 shrink-0 cursor-help pt-0.5 text-right font-mono text-muted">{label}</span>}
               <p className="min-w-0 flex-1 whitespace-pre-wrap leading-relaxed text-secondary">{segment.text}</p>
             </div>
           })}
@@ -598,7 +610,7 @@ function MindmapTab({ mindmap, loading, error, subtitleLanguage, title, onRetry 
 // Tab 4：AI 问答
 // --------------------------------------------------------------------------
 
-function QaTab({ jobId, videoUrl, title }: { jobId: string; videoUrl: string; title: string }) {
+function QaTab({ jobId, videoUrl, title, segments }: { jobId: string; videoUrl: string; title: string; segments: TimedSegment[] }) {
   const toast = useToast()
   const [messages, setMessages] = useState<QAMessage[] | null>(null)
   const [input, setInput] = useState('')
@@ -676,23 +688,26 @@ function QaTab({ jobId, videoUrl, title }: { jobId: string; videoUrl: string; ti
         )
       } catch (err) {
         if (isAbortError(err)) {
-          // 用户主动停止：保留已经生成的部分，标明它不完整
+          // 用户主动停止：保留已经生成的部分，标明它不完整。
+          // 没有后端规整结果可用，先在前端按同一规则校验引用再存入历史。
           setPartial((prev) => {
             if (prev.trim()) {
+              const safe = normalizeCitations(prev, segments)
               setMessages((historyNow) => [
                 ...(historyNow ?? []),
-                { role: 'assistant', content: `${prev}\n\n（已停止生成）` },
+                { role: 'assistant', content: `${safe}\n\n（已停止生成）` },
               ])
             }
             return ''
           })
         } else if (err instanceof ApiError && err.status === 0 && received) {
-          // 连接中断但已经收到内容：同样保留部分结果
+          // 连接中断但已经收到内容：同样先规整再保留部分结果
           setPartial((prev) => {
             if (prev.trim()) {
+              const safe = normalizeCitations(prev, segments)
               setMessages((historyNow) => [
                 ...(historyNow ?? []),
-                { role: 'assistant', content: `${prev}\n\n（连接中断，回答不完整）` },
+                { role: 'assistant', content: `${safe}\n\n（连接中断，回答不完整）` },
               ])
             }
             return ''
@@ -706,7 +721,7 @@ function QaTab({ jobId, videoUrl, title }: { jobId: string; videoUrl: string; ti
         abortRef.current = null
       }
     },
-    [jobId, messages, streaming],
+    [jobId, messages, streaming, segments],
   )
 
   const handleClear = async () => {
@@ -891,7 +906,11 @@ function AnswerText({ text, videoUrl }: { text: string; videoUrl: string }) {
         const link = buildTimestampUrl(videoUrl, piece.seconds)
         if (!link) {
           return (
-            <span key={index} className="mx-0.5 rounded bg-brand/10 px-1 font-mono text-[11px] text-brand">
+            <span
+              key={index}
+              title={NO_JUMP_HINT}
+              className="mx-0.5 cursor-help rounded bg-brand/10 px-1 font-mono text-[11px] text-brand"
+            >
               {piece.text}
             </span>
           )
@@ -929,7 +948,9 @@ function buildCopyText(result: SummaryResult, url: string): string {
   if (result.chapters.length > 0) {
     lines.push('## 章节大纲', '')
     for (const chapter of result.chapters) {
-      lines.push(`### ${formatStamp(chapter.start)} ${chapter.title}`, '')
+      const link = buildTimestampUrl(url, chapter.start)
+      const stamp = formatStamp(chapter.start)
+      lines.push(`### ${link ? `[${stamp}](${link})` : stamp} ${chapter.title}`, '')
       for (const point of chapter.points) {
         lines.push(`- ${point}`)
       }

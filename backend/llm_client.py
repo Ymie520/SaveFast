@@ -172,8 +172,13 @@ def chat(
     timeout: Optional[int] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
     on_delta: Optional[Callable[[str], None]] = None,
+    json_mode: bool = False,
 ) -> LLMReply:
     """调用 chat/completions，聚合流式响应后返回完整文本。
+
+    `json_mode=True` 时请求体带 `response_format: {"type": "json_object"}`，
+    让模型只输出合法 JSON。若服务端不认这个参数（HTTP 400），自动去掉它重发一次，
+    退回到纯提示词约束的老行为，不会因为接口差异让整次调用失败。
 
     统一走流式而不是非流式：长文本生成的耗时较长，流式能持续收到数据，
     避免网关因长期无响应而断开；同时也能让上层按需上报进度。
@@ -201,6 +206,8 @@ def chat(
         # 让服务端在最后一个帧里附带 token 用量，便于排查与成本统计
         "stream_options": {"include_usage": True},
     }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
     headers = {
         "Authorization": f"Bearer {settings.dashscope_api_key}",
         "Content-Type": "application/json",
@@ -215,6 +222,23 @@ def chat(
             timeout=timeout or getattr(settings, "llm_timeout", _DEFAULT_TIMEOUT),
             stream=True,
         )
+
+        if response.status_code == 400 and json_mode:
+            # 部分模型或兼容网关不支持 response_format，去掉后按纯提示词模式重发
+            logger.warning(
+                "接口拒绝 response_format，回退为纯提示词模式 model=%s body=%s",
+                settings.llm_model,
+                (response.text or "")[:200],
+            )
+            return chat(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout=timeout,
+                should_cancel=should_cancel,
+                on_delta=on_delta,
+                json_mode=False,
+            )
 
         if response.status_code != 200:
             raise LLMError(_humanize_http_error(response.status_code, response.text))

@@ -947,6 +947,14 @@ class JobRegistry:
                 last_preview_push[0] = now
                 self._broadcast(job)
 
+        def on_summary_retry(reason: str) -> None:
+            # 重试会重新流式输出一遍，先清空预览，免得新旧内容拼在一起
+            with job._lock:
+                job.summary_preview = ""
+                job.stage = reason
+                job.updated_at = _now()
+            self._broadcast(job)
+
         try:
             result = run_summary(
                 SummaryInput(
@@ -961,6 +969,7 @@ class JobRegistry:
                 # 而不是等整段输出完再丢弃结果（那样既慢又白花额度）
                 should_cancel=job.cancel_event.is_set,
                 on_delta=on_summary_delta,
+                on_retry=on_summary_retry,
             )
         except LLMCancelled:
             logger.info("总结任务已取消（生成阶段）job=%s", job.id)

@@ -74,7 +74,7 @@ FAKE_DURATION = 600
 # 越界的那条必须被删掉，其余三种必须被统一成 mm:ss 并吸附到真实段落起点。
 QA_REPLY = (
     "副歌在 [00:03] 第一次出现，全角写法【0:05】也能被识别，"
-    "[00:00:07] 这种时分秒格式同样归一，而 [99:99] 这个不存在的时间点会被丢弃。"
+    "[00:00:07] 这种时分秒格式同样归一，而 [99:59] 这个不存在的时间点会被丢弃。"
 )
 
 MINDMAP_REPLY = {
@@ -309,9 +309,57 @@ def test_citation_normalization() -> None:
     check(normalize_citations("见 [0:07] 处", segments) == "见 [00:05] 处", "段中间的引用吸附到该段起点")
     check(normalize_citations("见【0:13】处", segments) == "见[00:12]处", "全角方括号也能识别")
     check(normalize_citations("见 [00:00:13] 处", segments) == "见 [00:12] 处", "hh:mm:ss 归一为 mm:ss")
-    check(normalize_citations("见 [99:59] 处", segments) == "见  处", "超出视频时长的引用被删除")
+    check(normalize_citations("见 [99:59] 处", segments) == "见 处", "超出视频时长的引用被删除，且不留多余空格")
     check(normalize_citations("没有任何引用", segments) == "没有任何引用", "没有引用时原样返回")
     check(normalize_citations("见 [0:07] 处", []) == "见 [0:07] 处", "没有字幕时不改动文本")
+
+    # --- 扩展写法 ---
+    check(
+        normalize_citations("见 [00:07-00:13] 内", segments) == "见 [00:05]-[00:12] 内",
+        "区间拆成两个独立时间点",
+    )
+    check(
+        normalize_citations("见 [00:07至00:13]", segments) == "见 [00:05]-[00:12]",
+        "中文「至」分隔的区间",
+    )
+    check(
+        normalize_citations("见 [00:01, 00:15] 两处", segments) == "见 [00:00]、[00:12] 两处",
+        "多点引用拆成多个时间点",
+    )
+    check(
+        normalize_citations("见 [00:06-00:08]", segments) == "见 [00:05]",
+        "区间两端吸附到同一段时只保留一个",
+    )
+    check(normalize_citations("在 00:13 处", segments) == "在 [00:12] 处", "不带括号的时间也被规整成可点击引用")
+    check(
+        normalize_citations("下午 3:30 开会", segments) == "下午 3:30 开会",
+        "不在任何字幕段内的普通钟点保持原样",
+    )
+    check(normalize_citations("见 [00:13] 和 [88:00] 处", segments) == "见 [00:12] 和 处", "混合时只删越界的那个")
+    check(normalize_citations("**[99:59]** 很重要", segments) == "很重要", "删除后不留空的粗体标记")
+    check(normalize_citations("见 [12:75] 处", segments) == "见 [12:75] 处", "秒数不合法的写法不当作时间引用")
+
+    # --- 容差 ---
+    far_segments = [
+        Segment(index=0, start=0.0, end=10.0, text="开头"),
+        Segment(index=1, start=100.0, end=110.0, text="中段"),
+    ]
+    check(
+        normalize_citations("见 [00:20]", far_segments) == "见 [00:00]",
+        "离最近段 10 秒（容差内）吸附到该段",
+    )
+    check(
+        normalize_citations("见 [00:26]", far_segments) == "见",
+        "离最近段超过 15 秒（容差外）整体删除",
+    )
+    check(
+        normalize_citations("见 [00:25]", far_segments) == "见 [00:00]",
+        "恰好 15 秒（容差边界）仍然保留",
+    )
+    check(
+        normalize_citations("见 [01:40] 和 [00:50]", far_segments) == "见 [01:40] 和",
+        "同一句里容差内的保留、容差外的删除",
+    )
 
 
 def test_qa_flow() -> None:
@@ -325,7 +373,7 @@ def test_qa_flow() -> None:
     check(outcome["answer"] is not None, "收到完成帧")
 
     answer = outcome["answer"] or ""
-    check("[99:99]" not in answer, "越界引用没有出现在最终回答里")
+    check("[99:59]" not in answer, "越界引用没有出现在最终回答里")
     check("[00:03]" not in answer, "段内引用已被吸附（不再保留原始时间）")
     check("[00:05]" not in answer or "[00:12]" in answer, "规整后的引用落在真实段落起点上")
     check("".join(outcome["deltas"]), "增量内容非空")

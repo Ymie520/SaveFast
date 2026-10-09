@@ -405,7 +405,7 @@ def test_registry_isolated_for_summaries() -> None:
     )
     job = jobs_module.registry.get(created.job_id)
     wait_terminal(job)
-    listing = jobs_module.registry.list_all()
+    listing = jobs_module.registry.list_all("summary-smoke-user")
     kinds = {item.kind for item in listing}
     check(JobKind.SUMMARY in kinds, "列表里能看到总结任务")
     check(

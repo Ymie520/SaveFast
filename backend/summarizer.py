@@ -24,11 +24,15 @@ from typing import Any, Callable, Optional
 from .llm_client import LLMCancelled, LLMError, chat
 from .models import SummaryChapter, SummaryResult, SummarySegment
 from .subtitle_parser import Segment, format_timestamp
+from .timestamp_links import build_timestamp_url
 
 logger = logging.getLogger(__name__)
 
 # 输出上限。总结正文 + 章节列表通常远小于这个值，给足是为了避免 JSON 被截断。
 MAX_OUTPUT_TOKENS = 8192
+
+# 输出被截断或格式不对时的自动重试次数（不含首次调用）
+MAX_RETRIES = 1
 
 # 章节数量参考：按视频时长自适应，模型不一定会严格遵守，仅作为提示。
 _SHORT_VIDEO_SECONDS = 15 * 60
@@ -64,6 +68,8 @@ class ParsedOutput:
     tags: list[str] = field(default_factory=list)
     chapters: list[dict[str, Any]] = field(default_factory=list)
     raw: str = ""
+    # 是否成功解析出 JSON 对象。为 False 表示已降级为纯文本摘要，调用方据此决定是否重试
+    ok: bool = True
 
 
 def _chapter_hint(duration: Optional[int]) -> str:
@@ -240,7 +246,7 @@ def parse_model_output(text: str) -> ParsedOutput:
 
     if not isinstance(parsed, dict):
         logger.warning("模型输出不是合法 JSON，降级为纯文本摘要（前 120 字：%s）", text[:120])
-        return ParsedOutput(overview=text.strip(), raw=text)
+        return ParsedOutput(overview=text.strip(), raw=text, ok=False)
 
     chapters: list[dict[str, Any]] = []
     raw_chapters = parsed.get("chapters")
@@ -273,27 +279,89 @@ def parse_model_output(text: str) -> ParsedOutput:
     )
 
 
+# 模型偶尔会把给它看的内部编号（形如 [12]）原样写进正文。方括号里只有数字，
+# 与带冒号的时间引用 [03:12] 不会混淆，所以可以放心整体清掉。
+_LEAKED_INDEX_RE = re.compile(r"[ \t]*[\[【]\s*\d{1,5}\s*[\]】][ \t]*")
+
+# 中日韩字符范围，用来判断编号两侧是否都是汉字
+_CJK = "\u3400-\u9fff\u3000-\u303f\uff00-\uffef"
+
+# 标签长度上限（按字符）与数量上限
+MAX_TAG_CHARS = 12
+MAX_TAGS = 8
+
+
+def strip_leaked_indexes(text: str) -> str:
+    """去掉文本里泄漏的内部编号，如「这一段 [12] 讲了……」。
+
+    编号两侧原有的空格要一并处理：夹在汉字之间时全部去掉（中文不需要空格），
+    两侧是英文或数字时保留一个空格，避免单词粘在一起。
+    """
+    if not text:
+        return text
+
+    def replace(match: re.Match[str]) -> str:
+        before = text[match.start() - 1] if match.start() > 0 else ""
+        after = text[match.end()] if match.end() < len(text) else ""
+        if not before or not after:
+            return ""
+        if re.match(f"[{_CJK}]", before) or re.match(f"[{_CJK}]", after):
+            return ""
+        return " "
+
+    return _LEAKED_INDEX_RE.sub(replace, text).strip()
+
+
+def clean_tags(tags: list[str]) -> list[str]:
+    """标签后处理：清洗编号、去掉首尾的 # 与空白、限长、不区分大小写去重。"""
+    result: list[str] = []
+    seen: set[str] = set()
+    for tag in tags:
+        text = strip_leaked_indexes(tag).strip().lstrip("#＃").strip()
+        if not text:
+            continue
+        text = text[:MAX_TAG_CHARS]
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(text)
+        if len(result) >= MAX_TAGS:
+            break
+    return result
+
+
 def resolve_chapters(
     raw_chapters: list[dict[str, Any]],
     segments: list[Segment],
 ) -> list[SummaryChapter]:
     """把「起始编号」翻译成真实时间段。
 
-    编号会被夹到合法范围，并强制单调递增，避免模型返回乱序或越界编号时
-    出现时间倒流。每章的结束时间取下一条的起始时间，最后一章到字幕结尾。
+    处理顺序是：夹到合法范围 → 按编号稳定排序 → 去掉重复编号。
+    乱序时按编号重排而不是把后一章平移一格：平移得到的时间虽然合法，
+    却和章节内容对不上；重复编号说明模型没有真正切开这两章，直接丢弃后者。
+    每章的结束时间取下一章的起始时间，最后一章到字幕结尾。
     """
     if not segments or not raw_chapters:
         return []
 
     last_index = len(segments) - 1
-    picked: list[tuple[int, dict[str, Any]]] = []
+    clamped: list[tuple[int, dict[str, Any]]] = []
     for item in raw_chapters:
-        index = max(0, min(int(item.get("start_index", 0)), last_index))
-        # 保证严格递增：与前一条相同就跳到下一条
-        if picked and index <= picked[-1][0]:
-            index = min(picked[-1][0] + 1, last_index)
-            if index <= picked[-1][0]:
-                continue
+        try:
+            numeric = int(item.get("start_index", 0))
+        except (TypeError, ValueError):
+            continue
+        clamped.append((max(0, min(numeric, last_index)), item))
+
+    # sorted 是稳定排序：编号相同的章节保持模型给出的先后顺序
+    clamped.sort(key=lambda pair: pair[0])
+
+    picked: list[tuple[int, dict[str, Any]]] = []
+    for index, item in clamped:
+        if picked and index == picked[-1][0]:
+            logger.debug("丢弃编号重复的章节：%s", item.get("title"))
+            continue
         picked.append((index, item))
 
     # 第一项强制为 0，否则开头那段内容会没有归属
@@ -326,8 +394,9 @@ def to_summary_segments(segments: list[Segment]) -> list[SummarySegment]:
 def render_markdown(result: SummaryResult, *, title: str, url: str) -> str:
     """把总结渲染成可导出的 Markdown。
 
-    章节标题里的时间用 mm:ss / hh:mm:ss，并附上带跳转参数的链接，
-    让导出到笔记软件后仍能点回原视频。
+    章节标题里的时间用 mm:ss / hh:mm:ss。平台支持 URL 参数定位（YouTube、B站）时，
+    时间写成 `[mm:ss](带 t 参数的链接)`，让导出到笔记软件后仍能点回原视频；
+    其它平台只输出纯文本时间。
     """
     lines: list[str] = [f"# {title}", ""]
 
@@ -344,7 +413,9 @@ def render_markdown(result: SummaryResult, *, title: str, url: str) -> str:
         lines += ["## 章节大纲", ""]
         for chapter in result.chapters:
             stamp = format_timestamp(chapter.start)
-            lines.append(f"### {stamp} {chapter.title}")
+            link = build_timestamp_url(url, chapter.start)
+            label = f"[{stamp}]({link})" if link else stamp
+            lines.append(f"### {label} {chapter.title}")
             lines.append("")
             for point in chapter.points:
                 lines.append(f"- {point}")
@@ -368,8 +439,13 @@ def run_summary(
     *,
     should_cancel: Optional[Callable[[], bool]] = None,
     on_delta: Optional[Callable[[str], None]] = None,
+    on_retry: Optional[Callable[[str], None]] = None,
 ) -> SummaryResult:
     """执行一次总结：调用模型、解析输出、回填时间戳。
+
+    请求使用 JSON 输出模式。输出被 `max_tokens` 截断，或没能解析出 JSON 对象时，
+    自动重试一次（最多共两次调用）；重试发生在任务内部，不重复计入用户的每日总结额度。
+    `on_retry` 在重试开始前被调用，参数是给用户看的原因，调用方应借此清空流式预览。
 
     抛出 SummaryError 表示失败，其 message 可直接展示给用户；
     抛出 LLMCancelled 表示用户主动取消，上层应标记为「已取消」。
@@ -378,31 +454,79 @@ def run_summary(
         raise SummaryError("没有可用于总结的字幕内容")
 
     messages = build_messages(data)
-    try:
-        reply = chat(
-            messages,
-            temperature=0.3,
-            max_tokens=MAX_OUTPUT_TOKENS,
-            should_cancel=should_cancel,
-            on_delta=on_delta,
-        )
-    except LLMCancelled:
-        raise
-    except LLMError as exc:
-        raise SummaryError(exc.message) from exc
 
-    parsed = parse_model_output(reply.text)
-    chapters = resolve_chapters(parsed.chapters, data.segments)
+    reply = None
+    parsed = ParsedOutput()
+    for attempt in range(1 + MAX_RETRIES):
+        try:
+            current = chat(
+                messages,
+                temperature=0.3,
+                max_tokens=MAX_OUTPUT_TOKENS,
+                should_cancel=should_cancel,
+                on_delta=on_delta,
+                json_mode=True,
+            )
+        except LLMCancelled:
+            raise
+        except LLMError as exc:
+            # 第一次就失败直接报错；重试阶段失败则沿用第一次的结果（若有）
+            if reply is None:
+                raise SummaryError(exc.message) from exc
+            logger.warning("总结重试调用失败，沿用首次输出：%s", exc.message)
+            break
+
+        current_parsed = parse_model_output(current.text)
+        current_good = current_parsed.ok and current.finish_reason != "length"
+
+        # 择优保留：新结果更好（能解析、未截断）才替换；首次结果同样可用则不被重试覆盖
+        if reply is None or current_good or (current_parsed.ok and not parsed.ok):
+            reply, parsed = current, current_parsed
+
+        if current_good:
+            break
+
+        if attempt < MAX_RETRIES:
+            reason = (
+                "模型输出被截断，正在重试一次"
+                if current.finish_reason == "length"
+                else "模型输出格式不完整，正在重试一次"
+            )
+            logger.warning("总结输出不理想，自动重试 attempt=%d reason=%s", attempt + 1, reason)
+            if on_retry is not None:
+                try:
+                    on_retry(reason)
+                except Exception:  # noqa: BLE001 - 回调异常不能毁掉整次总结
+                    logger.exception("重试回调执行失败，已忽略")
+
+    assert reply is not None  # 循环至少执行一次，首次失败已经抛出
 
     # 模型若因输出上限被截断，结构化字段很可能不完整，必须如实告知用户
     truncated = data.truncated or reply.finish_reason == "length"
     if reply.finish_reason == "length":
         logger.warning("总结输出被 max_tokens 截断，结构化内容可能不完整")
 
+    if parsed.ok:
+        # 后处理：清掉泄漏的内部编号，规整标签
+        parsed.tldr = strip_leaked_indexes(parsed.tldr)
+        parsed.overview = strip_leaked_indexes(parsed.overview)
+        parsed.tags = clean_tags(parsed.tags)
+        for item in parsed.chapters:
+            item["title"] = strip_leaked_indexes(str(item.get("title") or "")) or item.get("title")
+            item["points"] = [
+                point for point in (strip_leaked_indexes(p) for p in item.get("points") or []) if point
+            ]
+
+    chapters = resolve_chapters(parsed.chapters, data.segments)
+
     overview = parsed.overview
-    if not overview and parsed.raw and not parsed.chapters:
-        # parse_model_output 完全失败时 raw 里是原文，overview 已经装了原文，
-        # 这里再兜一次，确保界面不会空白
+    if not parsed.ok:
+        # 重试后依旧不是结构化输出：把原文当摘要展示，并如实说明缺了什么
+        overview = (
+            "（提示：模型没有按结构化格式返回，下面是它的原始输出，"
+            "章节与标签缺失，可点击「重新生成」再试一次。）\n\n" + parsed.raw.strip()
+        )
+    elif not overview and parsed.raw and not parsed.chapters:
         overview = parsed.raw.strip()
 
     if not overview and not chapters and not parsed.tldr:

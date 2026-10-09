@@ -46,8 +46,13 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         scenario["received"] = {"path": self.path, "body": body, "headers": dict(self.headers)}
+        scenario.setdefault("history", []).append(body)
 
         status = scenario.get("status", 200)
+        # 模拟不支持 response_format 的网关：带这个字段就返回 400
+        if scenario.get("reject_response_format") and "response_format" in body:
+            status = 400
+            scenario["error_body"] = "response_format is not supported"
         if status != 200:
             payload = json.dumps(
                 {"error": {"message": scenario.get("error_body", "boom")}}
@@ -245,6 +250,47 @@ def test_missing_key() -> None:
         settings.dashscope_api_key = original
 
 
+def test_json_mode() -> None:
+    print("\n十、JSON 输出模式与不兼容时的回退")
+
+    # 默认不带 response_format，保持问答等链路的原有行为
+    scenario.clear()
+    scenario["frames"] = [_frame("ok"), _frame(finish="stop"), "data: [DONE]"]
+    llm_client.chat([{"role": "user", "content": "hi"}])
+    check("response_format" not in scenario["received"]["body"], "默认不带 response_format")
+
+    # json_mode=True 时带上
+    scenario.clear()
+    scenario["frames"] = [_frame('{"a":1}'), _frame(finish="stop"), "data: [DONE]"]
+    reply = llm_client.chat([{"role": "user", "content": "hi"}], json_mode=True)
+    check(
+        scenario["received"]["body"].get("response_format") == {"type": "json_object"},
+        "json_mode 请求体带 response_format=json_object",
+    )
+    check(reply.text == '{"a":1}', "支持时直接返回结果")
+    check(len(scenario["history"]) == 1, "支持时只发一次请求")
+
+    # 服务端拒绝 response_format（HTTP 400）→ 去掉后重发一次，调用方无感知
+    scenario.clear()
+    scenario["reject_response_format"] = True
+    scenario["frames"] = [_frame("回退成功"), _frame(finish="stop"), "data: [DONE]"]
+    reply = llm_client.chat([{"role": "user", "content": "hi"}], json_mode=True)
+    history = scenario["history"]
+    check(reply.text == "回退成功", "服务端拒绝 response_format 后自动回退并成功")
+    check(len(history) == 2, f"先带参数请求、被拒后重发一次（共 {len(history)} 次）")
+    check("response_format" in history[0] and "response_format" not in history[1], "重发的请求已去掉 response_format")
+
+    # 非 json_mode 下的 400 仍按普通错误处理，不会无限重发
+    scenario.clear()
+    scenario["status"] = 400
+    scenario["error_body"] = "bad request"
+    try:
+        llm_client.chat([{"role": "user", "content": "hi"}])
+        check(False, "普通 400 应抛错")
+    except llm_client.LLMError:
+        check(len(scenario["history"]) == 1, "非 JSON 模式的 400 不重发")
+
+
 def main() -> int:
     print("大模型客户端回归测试（本地假服务端，无需联网）")
 
@@ -264,6 +310,7 @@ def main() -> int:
         test_empty_content()
         test_network_failure()
         test_missing_key()
+        test_json_mode()
     finally:
         settings.llm_base_url = original_base
         settings.dashscope_api_key = original_key
