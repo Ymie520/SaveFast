@@ -4,6 +4,7 @@ import { useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { ApiError, parseUrl } from '@/lib/api'
 import type { ParseResponse } from '@/lib/types'
+import { extractVideoUrl } from '@/lib/videoUrl'
 
 const EXAMPLES = [
   { label: 'YouTube', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
@@ -23,18 +24,21 @@ export function Hero({ onParsed, onParsingChange }: { onParsed: (result: ParseRe
   const inputRef = useRef<HTMLInputElement>(null)
 
   const handleSubmit = async () => {
-    const trimmed = url.trim()
-    if (!trimmed || !/^https?:\/\//i.test(trimmed)) {
-      setError(trimmed ? '链接需要以 http:// 或 https:// 开头' : '请先粘贴一个视频链接')
+    let videoUrl: string
+    try {
+      videoUrl = extractVideoUrl(url)
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '请检查粘贴的视频链接')
       inputRef.current?.focus()
       return
     }
+    setUrl(videoUrl)
     setLoading(true)
     onParsingChange(true)
     setError(null)
     onParsed(null)
     try {
-      onParsed(await parseUrl(trimmed))
+      onParsed(await parseUrl(videoUrl))
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '解析失败，请稍后重试')
     } finally {
@@ -71,7 +75,7 @@ export function Hero({ onParsed, onParsingChange }: { onParsed: (result: ParseRe
                     onKeyDown={(event) => { if (event.key === 'Enter' && !loading) void handleSubmit() }}
                     disabled={loading}
                     aria-label="视频链接"
-                    placeholder="粘贴视频链接，例如 https://www.bilibili.com/video/BV..."
+                    placeholder="粘贴视频链接或分享文案，例如 https://www.bilibili.com/video/BV..."
                     className="h-full min-w-0 flex-1 bg-transparent text-base text-primary outline-none placeholder:text-muted"
                   />
                 </div>

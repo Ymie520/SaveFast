@@ -47,17 +47,18 @@ export function JobCard({ job, linkedJob, onChanged, compact = false, className 
   const finished = job.status === 'finished'
   const isSummary = job.kind === 'summary'
   const linkedSummary = linkedJob?.kind === 'summary' ? linkedJob : isSummary ? job : null
-  const downloadActive = !isSummary && cancellable
   const summaryActive = Boolean(linkedSummary && isCancellable(linkedSummary.status))
   const downloadFinished = !isSummary && finished
-  const summaryFinished = linkedSummary?.status === 'finished'
-  const displayCancellable = downloadActive || summaryActive || (isSummary && cancellable)
-  const displayFinished = downloadFinished || summaryFinished || (isSummary && finished)
+  const cancellableJob = cancellable ? job : summaryActive ? linkedSummary : null
+  const summaryStatusLabel = linkedSummary
+    ? linkedSummary.status === 'summarizing' ? STATUS_LABELS.summarizing : `AI 总结${STATUS_LABELS[linkedSummary.status]}`
+    : ''
 
   const handleCancel = async () => {
+    if (!cancellableJob) return
     setBusy(true)
     try {
-      await cancelJob(job.id)
+      await cancelJob(cancellableJob.id)
       toast.show('已请求取消，正在清理临时文件', 'info')
       onChanged?.()
     } catch (err) {
@@ -173,7 +174,7 @@ export function JobCard({ job, linkedJob, onChanged, compact = false, className 
               {STATUS_LABELS[job.status]}
             </Badge>
 
-            {linkedJob && <Badge tone={linkedSummary?.status === 'finished' ? 'accent' : 'brand'}>{linkedSummary?.status === 'finished' ? 'AI 总结已完成' : 'AI 总结进行中'}</Badge>}
+            {!isSummary && linkedSummary && <Badge tone={statusTone(linkedSummary.status)}>{summaryStatusLabel}</Badge>}
             {job.format_label && <Badge tone="neutral">{job.format_label}</Badge>}
             {job.platform && <Badge tone="neutral">{job.platform}</Badge>}
           </div>
@@ -198,8 +199,8 @@ export function JobCard({ job, linkedJob, onChanged, compact = false, className 
             )}
           </p>
 
-          {/* 进度区：进行中或刚结束的任务才需要 */}
-          {displayCancellable && (
+          {/* 进度区只展示主任务，关联总结的状态单独显示。 */}
+          {cancellable && (
             <div className="mt-3">
               <ProgressBar value={job.progress} />
 
@@ -245,13 +246,26 @@ export function JobCard({ job, linkedJob, onChanged, compact = false, className 
             </div>
           )}
 
-          {displayFinished && (
+          {finished && (
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary">
               <span className="flex items-center gap-1.5 text-accent"><CheckCircle2 className="size-3.5" />{isSummary ? '总结已生成' : '文件已就绪'}</span>
               {job.filesize ? <span>{formatBytes(job.filesize)}</span> : null}
-              {linkedJob && <span className="flex items-center gap-1.5 text-brand"><Sparkles className="size-3.5" />AI 总结{summaryFinished ? '已完成' : '进行中'}</span>}
               {!isSummary && job.subtitle_language && (job.subtitle_embedded ? <span className="flex items-center gap-1.5 text-brand"><Captions className="size-3.5" />已内嵌{languageLabel({ language: job.subtitle_language })}{isAiSubtitle(job.subtitle_language) ? '（AI）' : job.subtitle_is_auto ? '（自动）' : ''}字幕</span> : <span className="flex items-center gap-1.5 text-warning"><Captions className="size-3.5" />未取到字幕，视频不含字幕轨</span>)}
             </div>
+          )}
+
+          {!isSummary && linkedSummary && (
+            <p className={cn(
+              'mt-3 flex items-start gap-1.5 text-xs',
+              linkedSummary.status === 'error' ? 'text-danger' : linkedSummary.status === 'cancelled' ? 'text-muted' : 'text-brand',
+            )}>
+              <Sparkles className="mt-0.5 size-3.5 shrink-0" />
+              <span className="min-w-0 break-words">
+                {summaryStatusLabel}
+                {summaryActive && linkedSummary.stage && ` · ${linkedSummary.stage}`}
+                {linkedSummary.status === 'error' && linkedSummary.error && `：${linkedSummary.error}`}
+              </span>
+            </p>
           )}
 
           {job.status === 'error' && job.error && (
@@ -263,19 +277,11 @@ export function JobCard({ job, linkedJob, onChanged, compact = false, className 
 
           {/* 操作区 */}
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            {displayFinished && (linkedSummary ? (
+            {linkedSummary && (
               <Button size="sm" icon={<Sparkles className="size-3.5" />} onClick={() => navigate(`/summary/${linkedSummary.id}`)}>查看总结</Button>
-            ) : isSummary ? (
-              <Button
-                size="sm"
-                icon={<Sparkles className="size-3.5" />}
-                onClick={() => navigate(`/summary/${job.id}`)}
-              >
-                查看总结
-              </Button>
-            ) : null)}
+            )}
 
-            {displayFinished && !isSummary && (
+            {downloadFinished && (
               <>
                 <Button
                   size="sm"
@@ -304,7 +310,7 @@ export function JobCard({ job, linkedJob, onChanged, compact = false, className 
               </>
             )}
 
-            {displayCancellable && (
+            {cancellableJob && (
               <Button
                 size="sm"
                 variant="danger"
@@ -312,11 +318,11 @@ export function JobCard({ job, linkedJob, onChanged, compact = false, className 
                 disabled={busy}
                 onClick={() => void handleCancel()}
               >
-                取消
+                {linkedJob ? (cancellableJob.kind === 'summary' ? '取消总结' : '取消下载') : '取消'}
               </Button>
             )}
 
-            {!displayCancellable && !linkedJob && (
+            {!cancellableJob && !linkedJob && (
               <Button
                 size="sm"
                 variant="ghost"

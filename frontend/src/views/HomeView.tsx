@@ -146,8 +146,8 @@ export function HomeView() {
         </div>
       </section>
 
-      {tab === "parse" && (
-        <>
+      {/* 切换 Tab 只隐藏解析区，保留下载进度、字幕选择和保存位置。 */}
+      <div hidden={tab !== "parse"}>
           {parsing && (
             <div className="mx-auto max-w-page px-4 py-6 sm:px-6 lg:px-8">
               <ParseSkeleton />
@@ -281,8 +281,7 @@ export function HomeView() {
               </div>
             </div>
           </section>
-        </>
-      )}
+      </div>
 
       {tab === "jobs" && (
         <div className="mx-auto max-w-page px-4 py-8 sm:px-6 sm:pb-14 lg:px-8">
